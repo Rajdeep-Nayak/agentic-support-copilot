@@ -1,20 +1,10 @@
 """Runs against a real Postgres when DATABASE_URL points at one (CI service, docker compose)."""
 
-import psycopg
 import pytest
 
-from app.config import get_settings
+from tests.conftest import requires_db
 
-
-def _db_available() -> bool:
-    try:
-        psycopg.connect(get_settings().database_url, connect_timeout=2).close()
-        return True
-    except psycopg.OperationalError:
-        return False
-
-
-pytestmark = pytest.mark.skipif(not _db_available(), reason="Postgres not reachable")
+pytestmark = requires_db
 
 
 @pytest.mark.parametrize(

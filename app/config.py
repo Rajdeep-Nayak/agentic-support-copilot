@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     candidates_k: int = 20  # retrieved per method before fusion
     docs_dir: str = "data/policies"
 
+    # Agent
+    agent_effort: str = "medium"
+    max_tool_rounds: int = 8
+    mcp_url: str = "http://localhost:8001/mcp"
+    supervisor_key: str = ""  # required to approve actions; empty disables approvals
+
 
 @lru_cache
 def get_settings() -> Settings:

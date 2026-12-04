@@ -5,8 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY pyproject.toml ./
-RUN pip install --no-cache-dir .
+RUN mkdir app mcp_server && pip install --no-cache-dir . && rm -rf app mcp_server build
 COPY app ./app
+COPY mcp_server ./mcp_server
 COPY data ./data
 # Bake the embedding and reranker models into the image so cold starts don't download them.
 RUN python -c "from app.embeddings import embed_query, rerank; embed_query('warmup'); rerank('a', ['b'])"

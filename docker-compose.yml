@@ -12,14 +12,25 @@ services:
       interval: 3s
       retries: 20
 
+  mcp:
+    build: .
+    command: python -m mcp_server.novamart_ops
+    environment:
+      DATABASE_URL: postgresql://copilot:copilot@db:5432/copilot
+    ports: ["8001:8001"]
+    depends_on:
+      db: {condition: service_healthy}
+
   api:
     build: .
     env_file: .env
     environment:
       DATABASE_URL: postgresql://copilot:copilot@db:5432/copilot
+      MCP_URL: http://mcp:8001/mcp
     ports: ["8000:8000"]
     depends_on:
       db: {condition: service_healthy}
+      mcp: {condition: service_started}
 
 volumes:
   pgdata:
