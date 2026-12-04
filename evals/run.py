@@ -425,7 +425,11 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("suite", choices=["retrieval", "qa", "agent", "all"])
-    parser.add_argument("--smoke", action="store_true", help="only cases marked smoke")
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="only cases marked smoke (qa and agent; retrieval always runs all)",
+    )
     parser.add_argument("--limit", type=int)
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--gate", action="store_true", help="fail on threshold regressions")
@@ -443,7 +447,9 @@ def main() -> int:
     for suite in suites:
         print(f"running {suite} ...", flush=True)
         if suite == "retrieval":
-            run.summary["suites"]["retrieval"] = run_retrieval(run, args.smoke, args.limit)
+            # Retrieval is fast and free, so it always runs the full set: its thresholds are
+            # calibrated on all 70 questions, and an 18-question smoke subset is too noisy to gate.
+            run.summary["suites"]["retrieval"] = run_retrieval(run, False, args.limit)
         elif suite == "qa":
             run.summary["suites"]["qa"] = asyncio.run(
                 run_qa(run, args.smoke, args.limit, args.reps)
