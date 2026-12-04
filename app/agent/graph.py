@@ -14,13 +14,13 @@ import operator
 from datetime import date
 from typing import Annotated, Any, TypedDict
 
-import anthropic
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from app.agent.tools import ToolGateway
 from app.agent.triage import triage as classify
 from app.config import get_settings
+from app.providers import Provider
 
 SYSTEM_PROMPT = """You are NovaMart's customer support agent. NovaMart is an Indian online store.
 Today is {today}. You are talking to a signed-in customer; tools act on their account only.
@@ -54,11 +54,6 @@ class State(TypedDict, total=False):
     actions: Annotated[list[dict], operator.add]  # audit trail of every tool call
 
 
-def _blocks(response: Any) -> list[dict]:
-    # Thinking blocks must be sent back unchanged on the next request, so keep them all.
-    return [b.model_dump(mode="json", exclude_none=True) for b in response.content]
-
-
 def _last_user_text(messages: list[dict]) -> str:
     for m in reversed(messages):
         if m["role"] == "user" and isinstance(m["content"], str):
@@ -66,11 +61,11 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
-def build_graph(gateway: ToolGateway, client: anthropic.AsyncAnthropic, checkpointer: Any):
+def build_graph(gateway: ToolGateway, provider: Provider, checkpointer: Any):
     settings = get_settings()
 
     async def triage_node(state: State) -> dict:
-        result = await classify(client, _last_user_text(state["messages"]))
+        result = await classify(provider, _last_user_text(state["messages"]))
         # Each customer message starts a fresh turn; status and round count are per turn.
         return {"triage": result.model_dump(), "tool_rounds": 0, "status": "running"}
 
@@ -83,21 +78,17 @@ def build_graph(gateway: ToolGateway, client: anthropic.AsyncAnthropic, checkpoi
         }
 
     async def agent_node(state: State) -> dict:
-        response = await client.beta.messages.create(
-            model=settings.llm_model,
-            max_tokens=16000,
+        turn = await provider.complete(
             system=SYSTEM_PROMPT.format(today=date.today().isoformat()),
-            tools=gateway.tool_defs,
             messages=state["messages"],
-            output_config={"effort": settings.agent_effort},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+            tools=gateway.tool_defs,
+            effort=settings.agent_effort,
         )
-        update: dict = {"messages": [{"role": "assistant", "content": _blocks(response)}]}
-        if response.stop_reason == "refusal":
+        update: dict = {"messages": [{"role": "assistant", "content": turn.content}]}
+        if turn.stop_reason == "refusal":
             update["messages"][0]["content"].append({"type": "text", "text": HANDOFF_REPLY})
             update["status"] = "handed_off"
-        elif response.stop_reason == "tool_use":
+        elif turn.stop_reason == "tool_use":
             update["tool_rounds"] = state.get("tool_rounds", 0) + 1
         else:
             update["status"] = "completed"

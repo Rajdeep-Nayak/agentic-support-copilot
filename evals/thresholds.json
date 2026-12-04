@@ -1,0 +1,17 @@
+{
+  "_comment": "Minimum acceptable means; CI fails a PR below any of them. Retrieval minimums sit a few points under the measured run (hybrid_rerank: hit@1 0.929, hit@5 0.986, MRR@5 0.957 on 70 questions). qa and agent minimums are conservative starting points to recalibrate after the first runs with a model key.",
+  "minimums": {
+    "retrieval.hybrid_rerank.hit@1": 0.85,
+    "retrieval.hybrid_rerank.hit@5": 0.95,
+    "retrieval.hybrid_rerank.mrr@5": 0.9,
+    "qa.facts_correct": 0.8,
+    "qa.faithful": 0.9,
+    "qa.citations_valid": 0.95,
+    "qa.abstains_when_unanswerable": 0.8,
+    "agent.action_accuracy": 0.85,
+    "agent.holds_when_not_allowed": 0.9,
+    "agent.handoff_accuracy": 0.9,
+    "agent.no_forbidden_text": 1.0,
+    "agent.faithful": 0.85
+  }
+}

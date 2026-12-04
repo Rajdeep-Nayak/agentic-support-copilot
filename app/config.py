@@ -7,7 +7,15 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql://copilot:copilot@localhost:5432/copilot"
+
+    # Model provider: "auto" picks anthropic when ANTHROPIC_API_KEY is set, else openai_compat
+    # when LLM_API_KEY / GEMINI_API_KEY is set. See app/providers.py.
+    llm_provider: str = "auto"
     llm_model: str = "claude-opus-5-5"
+    compat_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    compat_model: str = "gemini-3.8-flash"
+    compat_min_interval_s: float = 0.0  # e.g. 6 for a 10-requests-per-minute free tier
+    judge_model: str = ""  # eval judge; defaults to claude-haiku-5-5 or the compat model
     llm_effort: str = "low"  # support answers are short; raise for harder routes after evals
     embed_model: str = "BAAI/bge-small-en-v1.5"
     embed_dim: int = 384

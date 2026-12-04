@@ -5,7 +5,6 @@ control flow (tool calls, approval pauses, declines, customer scoping, handoff).
 
 import asyncio
 from contextlib import AsyncExitStack
-from types import SimpleNamespace
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -16,46 +15,40 @@ from app.agent import service
 from app.agent.graph import HANDOFF_REPLY, build_graph
 from app.agent.tools import ToolGateway, _to_claude_schema
 from app.agent.triage import Triage
-
-
-class Block(SimpleNamespace):
-    def model_dump(self, **_):
-        return dict(vars(self))
+from app.providers import AssistantTurn, Structured
 
 
 def text(t):
-    return Block(type="text", text=t)
+    return {"type": "text", "text": t}
 
 
 def tool_use(id_, name, **input_):
-    return Block(type="tool_use", id=id_, name=name, input=input_)
+    return {"type": "tool_use", "id": id_, "name": name, "input": input_}
 
 
-class FakeAnthropic:
+class FakeProvider:
     """Replays scripted assistant turns and records every request."""
+
+    name, model = "fake", "fake-model"
 
     def __init__(self, turns, needs_human=False):
         self.turns, self.requests = list(turns), []
-        triage = Triage(
+        self._triage = Triage(
             intent="refund",
             priority="medium",
             sentiment="neutral",
             needs_human=needs_human,
             summary="test",
         )
-        self.beta = SimpleNamespace(
-            messages=SimpleNamespace(create=self._create, parse=self._parse)
-        )
-        self._triage = triage
 
-    async def _create(self, **kwargs):
-        self.requests.append(kwargs)
+    async def complete(self, system, messages, tools=None, effort="medium", max_tokens=16000):
+        self.requests.append({"system": system, "messages": messages, "tools": tools})
         content = self.turns.pop(0)
-        stop = "tool_use" if any(b.type == "tool_use" for b in content) else "end_turn"
-        return SimpleNamespace(content=content, stop_reason=stop)
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
+        return AssistantTurn(content, stop, self.model)
 
-    async def _parse(self, **kwargs):
-        return SimpleNamespace(stop_reason="end_turn", parsed_output=self._triage)
+    async def structured(self, system, user, schema, effort="low", max_tokens=4000):
+        return Structured(self._triage, AssistantTurn([], "end_turn", self.model))
 
 
 def fake_ops_server(calls):
@@ -85,7 +78,7 @@ async def make_graph(stack, turns, calls, needs_human=False):
 
     client = await stack.enter_async_context(Client(fake_ops_server(calls)))
     gateway = await ToolGateway(client).load()
-    llm = FakeAnthropic(turns, needs_human)
+    llm = FakeProvider(turns, needs_human)
     return build_graph(gateway, llm, InMemorySaver()), llm
 
 

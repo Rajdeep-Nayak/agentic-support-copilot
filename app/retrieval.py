@@ -43,10 +43,17 @@ def _dense(conn: psycopg.Connection, query: str, n: int) -> list[Hit]:
     return [Hit(*r) for r in rows]
 
 
+# Customer questions are natural language, so match ANY stemmed, non-stopword term and let
+# ranking reward chunks that match more of them. (websearch_to_tsquery ANDs every term, which
+# matched almost nothing: the retrieval eval measured 10% hit@5 for keyword search with it.)
+_OR_QUERY = """to_tsquery('english', coalesce(nullif(array_to_string(
+    tsvector_to_array(to_tsvector('english', %s)), ' | '), ''), 'xxnomatchxx'))"""
+
+
 def _sparse(conn: psycopg.Connection, query: str, n: int) -> list[Hit]:
     rows = conn.execute(
-        f"""SELECT {_COLUMNS} FROM chunks, websearch_to_tsquery('english', %s) q
-            WHERE tsv @@ q ORDER BY ts_rank_cd(tsv, q) DESC LIMIT %s""",
+        f"""SELECT {_COLUMNS} FROM chunks, {_OR_QUERY} q
+            WHERE tsv @@ q ORDER BY ts_rank_cd(tsv, q, 1) DESC LIMIT %s""",
         (query, n),
     ).fetchall()
     return [Hit(*r) for r in rows]

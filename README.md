@@ -11,7 +11,7 @@ full tracing.
 |---|---|---|
 | 1 | Core RAG: chunking, hybrid search (pgvector + Postgres full-text, RRF fusion), cross-encoder rerank, grounded answers with citations | ✅ |
 | 2 | Agent: LangGraph state machine, MCP tool server, human approval for refunds and cancellations, structured triage, Postgres-checkpointed memory | ✅ |
-| 3 | Evals: ~150-ticket golden set, LLM-as-judge + tool-call checks, CI quality gate | ⏳ |
+| 3 | Evals: 75 policy questions + 30 agent tasks, retrieval ablations, action/handoff checks, LLM-as-judge, CI quality gate; pluggable model provider (Claude or a free Gemini tier) | ✅ |
 | 4 | ML depth: fine-tuned small model as ticket router, served with vLLM, cost/latency comparison | ⏳ |
 | 5 | Production: OpenTelemetry tracing, Grafana dashboards, guardrails, rate limits, cloud deploy, load test | ⏳ |
 
@@ -57,10 +57,39 @@ Design choices worth knowing:
 - **Approval survives restarts.** The graph pauses with `interrupt()`; the conversation can resume hours later from another process because state lives in Postgres.
 - **One audit trail.** Every tool call is recorded with its arguments, outcome and whether a human approved it.
 
+## Evals
+
+```bash
+python -m evals.run retrieval          # no API key needed
+python -m evals.run all --smoke --gate # what CI runs on every PR
+python -m evals.run all --reps 3       # full set, 3 repetitions, with 95% intervals
+```
+
+| Suite | What it measures | How it's graded |
+|---|---|---|
+| `retrieval` | hit@1/3/5 and MRR for random, dense-only, keyword-only, hybrid, and hybrid + rerank | Does a top-k chunk contain the exact evidence phrase from the policy |
+| `qa` (`/ask`) | facts correct, cites sources, citations valid, faithful, abstains on 5 unanswerable questions | Fact strings + citation parsing; judge model for faithfulness |
+| `agent` (`/chat`) | task success, acts when allowed, holds when not, handoff accuracy, no leaked secrets, faithful | Requested tool calls compared as sets; judge for faithfulness |
+
+How the harness stays honest:
+
+- **Outcomes, not paths.** Agent tasks grade *which* data-changing actions were requested (set comparison, with explicit acceptable alternatives for ambiguous asks), not the order of tool calls.
+- **Both directions.** 7 tasks require an action, 20 require holding back, and 3 require a handoff. The hold cases include delivered orders, purchases outside the return window, prompt injection and another customer's order, so "always act" and "never act" both score badly. Tests check the grader with oracle and null baselines.
+- **Isolated state.** The database is reseeded before every agent task.
+- **Errors aren't zeros.** Crashes and timeouts go to `errors.jsonl`, not into the scores; truncations and refusals are counted separately.
+- **Every run is traceable.** `results.jsonl` stores each case's full transcript, judge reasoning, tokens, latency and cost.
+- **The judge sees what the system saw** (retrieved excerpts or tool results), and the reply under review is fenced as data.
+
+Thresholds live in `evals/thresholds.json`; CI fails the PR if any metric drops below them.
+
+## Model providers
+
+`LLM_PROVIDER=auto` uses Claude when `ANTHROPIC_API_KEY` is set. Without it, set `GEMINI_API_KEY` (free from Google AI Studio) and the app talks to Gemini through its OpenAI-compatible API. Groq, OpenRouter or a local Ollama work the same way with `LLM_API_KEY`, `COMPAT_BASE_URL` and `COMPAT_MODEL`. The agent, triage, `/ask` and the eval judge only see one small interface (`app/providers.py`), and conversation state stays in one format, so switching providers needs no code change.
+
 ## Run it locally
 
 ```bash
-cp .env.example .env          # add ANTHROPIC_API_KEY
+cp .env.example .env          # add ANTHROPIC_API_KEY, or a free GEMINI_API_KEY
 docker compose up -d --build  # Postgres + pgvector and the API
 make ingest                   # chunk, embed and load data/policies/*.md
 make seed                     # demo customers C001-C003 and their orders

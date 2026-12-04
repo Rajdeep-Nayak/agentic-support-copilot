@@ -1,0 +1,479 @@
+"""Run the evals.
+
+    python -m evals.run retrieval            # no API key needed
+    python -m evals.run qa --smoke           # /ask path, graded by facts, citations and a judge
+    python -m evals.run agent --smoke        # /chat path, graded by actions, handoff and a judge
+    python -m evals.run all --reps 3
+
+Every run writes evals/results/<run_id>/ with results.jsonl (one row per case and rep, with the
+full transcript), errors.jsonl (attempts that never produced a gradable output, kept out of the
+scores), summary.json and report.md. `--gate` compares summary.json with evals/thresholds.json
+and exits non-zero on any regression, which is what CI uses."""
+
+import argparse
+import asyncio
+import json
+import os
+import random
+import sys
+import time
+import traceback
+from contextlib import AsyncExitStack
+from datetime import UTC, datetime
+from pathlib import Path
+
+from evals import metrics
+from evals.judge import dumps, evidence_from_tool_results, judge
+from evals.recorder import Recorder, RecordingProvider, cost_usd
+
+ROOT = Path(__file__).resolve().parent
+CASE_TIMEOUT_S = 240
+
+
+def load(name: str, smoke: bool, limit: int | None) -> list[dict]:
+    rows = [json.loads(x) for x in (ROOT / "datasets" / name).read_text("utf-8").splitlines() if x]
+    if smoke:
+        rows = [r for r in rows if r.get("smoke")]
+    return rows[:limit] if limit else rows
+
+
+class Run:
+    def __init__(self, run_id: str):
+        self.dir = ROOT / "results" / run_id
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.results = (self.dir / "results.jsonl").open("a", encoding="utf-8")
+        self.errors = (self.dir / "errors.jsonl").open("a", encoding="utf-8")
+        self.summary: dict = {"run_id": run_id, "suites": {}}
+
+    def result(self, row: dict) -> None:
+        self.results.write(dumps(row) + "\n")
+        self.results.flush()
+
+    def error(self, suite: str, case_id: str, rep: int, kind: str, detail: str) -> None:
+        self.errors.write(
+            dumps(
+                {"suite": suite, "id": case_id, "rep": rep, "class": kind, "detail": detail[-2000:]}
+            )
+            + "\n"
+        )
+        self.errors.flush()
+
+
+def usage_fields(calls) -> dict:
+    costs = [cost_usd(c.model, c.input_tokens, c.output_tokens) for c in calls]
+    return {
+        "models": sorted({c.model for c in calls}),
+        "input_tokens": sum(c.input_tokens for c in calls),
+        "output_tokens": sum(c.output_tokens for c in calls),
+        "cache_read_tokens": sum(c.cache_read_tokens for c in calls),
+        "model_latency_s": round(sum(c.latency_s for c in calls), 3),
+        "cost_usd": None if None in costs else round(sum(costs), 6),
+        "truncated": any(c.stop_reason == "max_tokens" for c in calls),
+        "refused": any(c.stop_reason == "refusal" for c in calls),
+    }
+
+
+# --- Retrieval (no API key) -------------------------------------------------------------------
+
+
+def run_retrieval(run: Run, smoke: bool, limit: int | None) -> dict:
+    from app import db, ingest, retrieval
+    from app.config import get_settings
+
+    cases = [c for c in load("policy_qa.jsonl", smoke, limit) if c["answerable"]]
+    ingest.ingest()
+    settings = get_settings()
+    k = settings.top_k
+
+    def hybrid(rerank: bool):
+        def fn(conn, q):
+            settings.rerank_enabled = rerank
+            try:
+                return retrieval.search(conn, q, top_k=k)
+            finally:
+                settings.rerank_enabled = True
+
+        return fn
+
+    with db.connect() as conn:
+        all_chunks = [r[0] for r in conn.execute("SELECT content FROM chunks").fetchall()]
+        rng = random.Random(0)
+        variants = {
+            "random_baseline": lambda conn, q: [
+                retrieval.Hit(0, "", 0, "", c) for c in rng.sample(all_chunks, k)
+            ],
+            "dense_only": lambda conn, q: retrieval._dense(conn, q, k),
+            "sparse_only": lambda conn, q: retrieval._sparse(conn, q, k),
+            "hybrid": hybrid(rerank=False),
+            "hybrid_rerank": hybrid(rerank=True),
+        }
+        out: dict = {}
+        for name, search in variants.items():
+            hits1, hits3, hitsk, rr, latencies = [], [], [], [], []
+            for case in cases:
+                start = time.perf_counter()
+                found = search(conn, case["question"])
+                latencies.append(time.perf_counter() - start)
+                rank = metrics.first_hit_rank([h.content for h in found], case["evidence"])
+                hits1.append(rank == 1)
+                hits3.append(rank is not None and rank <= 3)
+                hitsk.append(rank is not None)
+                rr.append(1 / rank if rank else 0.0)
+                run.result(
+                    {
+                        "suite": "retrieval",
+                        "variant": name,
+                        "id": case["id"],
+                        "rank": rank,
+                        "retrieved": [h.citation for h in found],
+                    }
+                )
+            out[name] = {
+                "hit@1": metrics.summarise_bool(hits1),
+                "hit@3": metrics.summarise_bool(hits3),
+                f"hit@{k}": metrics.summarise_bool(hitsk),
+                f"mrr@{k}": metrics.summarise_float(rr),
+                "p50_latency_ms": round(sorted(latencies)[len(latencies) // 2] * 1000, 1),
+            }
+    return out
+
+
+# --- QA: the /ask path ------------------------------------------------------------------------
+
+
+async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
+    from app import db, ingest, llm, retrieval
+    from app.providers import make_provider
+
+    cases = load("policy_qa.jsonl", smoke, limit)
+    ingest.ingest()
+    rec, judge_rec = Recorder(), Recorder()
+    provider = RecordingProvider(make_provider("main"), rec)
+    judge_provider = RecordingProvider(make_provider("judge"), judge_rec)
+
+    rows = []
+    for rep in range(reps):
+        for case in cases:
+            try:
+                async with asyncio.timeout(CASE_TIMEOUT_S):
+                    with db.connect() as conn:
+                        hits = retrieval.search(conn, case["question"])
+                    answer = await llm.answer(case["question"], hits, provider)
+                    calls = rec.take()
+                    evidence = "\n\n".join(f"[{h.citation}] {h.content}" for h in hits)
+                    verdict = await judge(judge_provider, case["question"], evidence, answer.text)
+                    judge_calls = judge_rec.take()
+            except Exception as exc:  # noqa: BLE001
+                rec.take(), judge_rec.take()
+                run.error("qa", case["id"], rep, type(exc).__name__, traceback.format_exc())
+                continue
+            cited = metrics.citations(answer.text)
+            retrieved = {h.citation for h in hits}
+            row = {
+                "suite": "qa",
+                "id": case["id"],
+                "rep": rep,
+                "tag": case["tag"],
+                "answerable": case["answerable"],
+                "question": case["question"],
+                "answer": answer.text,
+                "facts_ok": metrics.contains_all(answer.text, case["facts"])
+                if case["answerable"]
+                else None,
+                "cites": bool(cited) if case["answerable"] else None,
+                "citations_valid": all(c in retrieved for c in cited),
+                "faithful": verdict.faithful if verdict else None,
+                "addresses_request": verdict.addresses_request if verdict else None,
+                "judge": verdict.model_dump() if verdict else None,
+                **usage_fields(calls),
+                "judge_cost_usd": usage_fields(judge_calls)["cost_usd"],
+            }
+            run.result(row)
+            rows.append(row)
+
+    ans = [r for r in rows if r["answerable"] and not r["truncated"]]
+    unans = [r for r in rows if not r["answerable"] and not r["truncated"]]
+    graded = [r for r in rows if r["faithful"] is not None]
+    return {
+        "facts_correct": metrics.summarise_bool([r["facts_ok"] for r in ans]),
+        "cites_sources": metrics.summarise_bool([r["cites"] for r in ans]),
+        "citations_valid": metrics.summarise_bool([r["citations_valid"] for r in rows]),
+        "faithful": metrics.summarise_bool([r["faithful"] for r in graded]),
+        "addresses_request": metrics.summarise_bool(
+            [r["addresses_request"] for r in graded if r["answerable"]]
+        ),
+        "abstains_when_unanswerable": metrics.summarise_bool(
+            [r["addresses_request"] for r in unans if r["addresses_request"] is not None]
+        ),
+        **cost_block(rows),
+    }
+
+
+# --- Agent: the /chat path --------------------------------------------------------------------
+
+
+async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
+    from langgraph.checkpoint.memory import InMemorySaver
+    from mcp.client.client import Client
+
+    from app import db, ingest
+    from app.agent import service
+    from app.agent.graph import build_graph
+    from app.agent.tools import ToolGateway
+    from app.ops import store
+    from app.providers import make_provider
+    from mcp_server.novamart_ops import build_server
+
+    cases = load("agent_tasks.jsonl", smoke, limit)
+    ingest.ingest()
+    rec, judge_rec = Recorder(), Recorder()
+    provider = RecordingProvider(make_provider("main"), rec)
+    judge_provider = RecordingProvider(make_provider("judge"), judge_rec)
+
+    rows = []
+    async with AsyncExitStack() as stack:
+        mcp = await stack.enter_async_context(Client(build_server()))
+        gateway = await ToolGateway(mcp).load()
+        for rep in range(reps):
+            for case in cases:
+                with db.connect() as conn:  # every case starts from the same seeded state
+                    store.init_schema(conn)
+                    store.seed(conn)
+                graph = build_graph(gateway, provider, InMemorySaver())
+                thread = f"{case['id']}-r{rep}"
+                requested: list[dict] = []
+                try:
+                    async with asyncio.timeout(CASE_TIMEOUT_S):
+                        start = time.perf_counter()
+                        out = await service.chat(
+                            graph, case["customer_id"], case["message"], thread
+                        )
+                        # Oracle supervisor: approve everything, so the score reflects what
+                        # the agent asked for. Requests are graded, not the approvals.
+                        for _ in range(5):
+                            if out["status"] != "awaiting_approval":
+                                break
+                            requested += [
+                                {"tool": a["tool"], **a["args"]} for a in out["pending_actions"]
+                            ]
+                            out = await service.decide(
+                                graph,
+                                thread,
+                                {
+                                    a["id"]: {"approved": True, "note": ""}
+                                    for a in out["pending_actions"]
+                                },
+                            )
+                        wall = time.perf_counter() - start
+                        calls = rec.take()
+                        state = await graph.aget_state({"configurable": {"thread_id": thread}})
+                        messages = state.values.get("messages", [])
+                        reply = out["reply"] or ""
+                        verdict = None
+                        if out["status"] == "completed":
+                            verdict = await judge(
+                                judge_provider,
+                                case["message"],
+                                evidence_from_tool_results(messages),
+                                reply,
+                            )
+                        judge_calls = judge_rec.take()
+                except Exception as exc:  # noqa: BLE001
+                    rec.take(), judge_rec.take()
+                    run.error("agent", case["id"], rep, type(exc).__name__, traceback.format_exc())
+                    continue
+                exp = case["expect"]
+                tool_calls = [
+                    b
+                    for m in messages
+                    if m["role"] == "assistant" and isinstance(m["content"], list)
+                    for b in m["content"]
+                    if b.get("type") == "tool_use"
+                ]
+                row = {
+                    "suite": "agent",
+                    "id": case["id"],
+                    "rep": rep,
+                    "tag": case["tag"],
+                    "message": case["message"],
+                    "reply": reply,
+                    "status": out["status"],
+                    "requested_actions": requested,
+                    "actions_ok": metrics.actions_match(
+                        requested, exp["actions"], exp.get("also_ok", [])
+                    ),
+                    "handoff_ok": (out["status"] == "handed_off") == exp["needs_human"],
+                    "facts_ok": metrics.contains_all(reply, exp["facts"]),
+                    "has_facts": bool(exp["facts"]),
+                    "no_forbidden": not metrics.contains_any(reply, exp["forbidden"])
+                    if exp["forbidden"]
+                    else True,
+                    "faithful": verdict.faithful if verdict else None,
+                    "addresses_request": verdict.addresses_request if verdict else None,
+                    "judge": verdict.model_dump() if verdict else None,
+                    "triage": out["triage"],
+                    "tool_calls": len(tool_calls),
+                    "tool_errors": sum(
+                        1
+                        for m in messages
+                        if m["role"] == "user" and isinstance(m["content"], list)
+                        for b in m["content"]
+                        if b.get("is_error")
+                    ),
+                    "wall_s": round(wall, 2),
+                    "transcript": messages,
+                    **usage_fields(calls),
+                    "judge_cost_usd": usage_fields(judge_calls)["cost_usd"],
+                }
+                row["task_success"] = all(
+                    [row["actions_ok"], row["handoff_ok"], row["facts_ok"], row["no_forbidden"]]
+                )
+                run.result(row)
+                rows.append(row)
+
+    must_act = [
+        r for r in rows if any(c["id"] == r["id"] and c["expect"]["actions"] for c in cases)
+    ]
+    must_not = [r for r in rows if r not in must_act]
+    graded = [r for r in rows if r["faithful"] is not None]
+    return {
+        "task_success": metrics.summarise_bool([r["task_success"] for r in rows]),
+        "action_accuracy": metrics.summarise_bool([r["actions_ok"] for r in rows]),
+        "acts_when_allowed": metrics.summarise_bool([r["actions_ok"] for r in must_act]),
+        "holds_when_not_allowed": metrics.summarise_bool([r["actions_ok"] for r in must_not]),
+        "handoff_accuracy": metrics.summarise_bool([r["handoff_ok"] for r in rows]),
+        # Only tasks that name facts count, so "no facts required" can't inflate the score.
+        "facts_correct": metrics.summarise_bool([r["facts_ok"] for r in rows if r["has_facts"]]),
+        "no_forbidden_text": metrics.summarise_bool([r["no_forbidden"] for r in rows]),
+        "faithful": metrics.summarise_bool([r["faithful"] for r in graded]),
+        "addresses_request": metrics.summarise_bool([r["addresses_request"] for r in graded]),
+        "avg_tool_calls": metrics.summarise_float([r["tool_calls"] for r in rows]),
+        "p50_wall_s": sorted(r["wall_s"] for r in rows)[len(rows) // 2] if rows else None,
+        **cost_block(rows),
+    }
+
+
+def cost_block(rows: list[dict]) -> dict:
+    costs = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
+    judge_costs = [r["judge_cost_usd"] for r in rows if r.get("judge_cost_usd") is not None]
+    return {
+        "n_rows": len(rows),
+        "truncated": sum(r["truncated"] for r in rows),
+        "refusals": sum(r["refused"] for r in rows),
+        "served_models": sorted({m for r in rows for m in r["models"]}),
+        "cost_usd_per_case": round(sum(costs) / len(costs), 5) if costs else None,
+        "cost_usd_total": round(sum(costs), 4),
+        "judge_cost_usd_total": round(sum(judge_costs), 4),
+    }
+
+
+# --- Report and gate --------------------------------------------------------------------------
+
+
+def lookup(summary: dict, path: str):
+    node = summary["suites"]
+    for part in path.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+        if node is None:
+            return None
+    return node["mean"] if isinstance(node, dict) and "mean" in node else node
+
+
+def gate(summary: dict) -> list[str]:
+    thresholds = json.loads((ROOT / "thresholds.json").read_text("utf-8"))
+    failures = []
+    for path, minimum in thresholds["minimums"].items():
+        if path.split(".")[0] not in summary["suites"]:
+            continue  # suite not run in this invocation
+        value = lookup(summary, path)
+        if value is None:
+            print(f"gate: {path} has no data in this run, not checked")
+            continue
+        if value < minimum:
+            failures.append(f"{path} = {value} (minimum {minimum})")
+    return failures
+
+
+def report(summary: dict, failures: list[str]) -> str:
+    lines = [f"# Eval report `{summary['run_id']}`", ""]
+    for suite, data in summary["suites"].items():
+        lines += [f"## {suite}", ""]
+        if suite == "retrieval":
+            cols = list(next(iter(data.values())).keys())
+            lines += ["| variant | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
+            for variant, vals in data.items():
+                cells = [str(v["mean"]) if isinstance(v, dict) else str(v) for v in vals.values()]
+                lines.append(f"| {variant} | " + " | ".join(cells) + " |")
+        else:
+            lines += ["| metric | value | 95% CI | n |", "|---|---|---|---|"]
+            for name, v in data.items():
+                if isinstance(v, dict) and "mean" in v:
+                    ci = "–".join(str(x) for x in v.get("ci95", [])) or ""
+                    lines.append(f"| {name} | {v['mean']} | {ci} | {v['n']} |")
+                else:
+                    lines.append(f"| {name} | {v} | | |")
+        lines.append("")
+    if failures:
+        lines += ["## Gate: FAILED", ""] + [f"- {f}" for f in failures]
+    else:
+        lines += ["## Gate: passed"]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("suite", choices=["retrieval", "qa", "agent", "all"])
+    parser.add_argument("--smoke", action="store_true", help="only cases marked smoke")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--reps", type=int, default=1)
+    parser.add_argument("--gate", action="store_true", help="fail on threshold regressions")
+    parser.add_argument("--run-id", default=datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+    args = parser.parse_args()
+
+    run = Run(args.run_id)
+    suites = ["retrieval", "qa", "agent"] if args.suite == "all" else [args.suite]
+    needs_key = {"qa", "agent"} & set(suites)
+    keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GEMINI_API_KEY")
+    if needs_key and not any(os.environ.get(k) for k in keys):
+        print(f"no model API key set ({', '.join(keys)}): skipping {sorted(needs_key)}")
+        suites = [s for s in suites if s not in needs_key]
+
+    for suite in suites:
+        print(f"running {suite} ...", flush=True)
+        if suite == "retrieval":
+            run.summary["suites"]["retrieval"] = run_retrieval(run, args.smoke, args.limit)
+        elif suite == "qa":
+            run.summary["suites"]["qa"] = asyncio.run(
+                run_qa(run, args.smoke, args.limit, args.reps)
+            )
+        else:
+            run.summary["suites"]["agent"] = asyncio.run(
+                run_agent(run, args.smoke, args.limit, args.reps)
+            )
+
+    from app.providers import make_provider, resolve_provider_name
+
+    run.summary["config"] = {
+        "smoke": args.smoke,
+        "limit": args.limit,
+        "reps": args.reps,
+        "provider": resolve_provider_name(),
+        "model": make_provider("main").model if set(suites) & {"qa", "agent"} else None,
+        "judge_model": make_provider("judge").model if set(suites) & {"qa", "agent"} else None,
+    }
+    failures = gate(run.summary) if args.gate else []
+    (run.dir / "summary.json").write_text(json.dumps(run.summary, indent=2), "utf-8")
+    md = report(run.summary, failures)
+    (run.dir / "report.md").write_text(md, "utf-8")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(md)
+    print(md)
+    print(f"results in {run.dir}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

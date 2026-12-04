@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app import db, llm, retrieval
@@ -63,12 +64,16 @@ def ready() -> dict[str, str]:
     return {"status": "ready"}
 
 
-@app.post("/ask", response_model=AskResponse)
-def ask(req: AskRequest) -> AskResponse:
-    start = time.perf_counter()
+def _search(question: str) -> list[retrieval.Hit]:
     with db.connect() as conn:
-        hits = retrieval.search(conn, req.question)
-    result = llm.answer(req.question, hits)
+        return retrieval.search(conn, question)
+
+
+@app.post("/ask", response_model=AskResponse)
+async def ask(req: AskRequest) -> AskResponse:
+    start = time.perf_counter()
+    hits = await run_in_threadpool(_search, req.question)
+    result = await llm.answer(req.question, hits)
     latency_ms = int((time.perf_counter() - start) * 1000)
     log.info(
         "ask latency_ms=%d hits=%s in_tokens=%d out_tokens=%d stop=%s",
