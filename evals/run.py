@@ -37,6 +37,18 @@ def load(name: str, smoke: bool, limit: int | None) -> list[dict]:
     return rows[:limit] if limit else rows
 
 
+# Stop a suite early when its first attempts all fail: a wrong model id, a bad key or an
+# exhausted quota fails every case, and retrying each one only burns time and rate limit.
+ABORT_AFTER_ERRORS = 3
+# A run where more than this share of attempts never produced a gradable output fails the gate:
+# scores computed from the few survivors don't describe the system.
+MAX_ERROR_RATE = 0.2
+
+
+class SuiteAborted(Exception):
+    pass
+
+
 class Run:
     def __init__(self, run_id: str):
         self.dir = ROOT / "results" / run_id
@@ -44,12 +56,16 @@ class Run:
         self.results = (self.dir / "results.jsonl").open("a", encoding="utf-8")
         self.errors = (self.dir / "errors.jsonl").open("a", encoding="utf-8")
         self.summary: dict = {"run_id": run_id, "suites": {}}
+        self.ok: dict[str, int] = {}
+        self.failed: dict[str, int] = {}
 
     def result(self, row: dict) -> None:
+        self.ok[row["suite"]] = self.ok.get(row["suite"], 0) + 1
         self.results.write(dumps(row) + "\n")
         self.results.flush()
 
     def error(self, suite: str, case_id: str, rep: int, kind: str, detail: str) -> None:
+        self.failed[suite] = self.failed.get(suite, 0) + 1
         self.errors.write(
             dumps(
                 {"suite": suite, "id": case_id, "rep": rep, "class": kind, "detail": detail[-2000:]}
@@ -57,6 +73,21 @@ class Run:
             + "\n"
         )
         self.errors.flush()
+        last_line = detail.strip().splitlines()[-1] if detail.strip() else kind
+        print(f"[{suite}] {case_id} rep {rep}: {kind}: {last_line[:300]}", flush=True)
+        if self.failed[suite] == 1:  # full detail once, so CI logs show the root cause
+            print(detail[-2500:], flush=True)
+        if self.failed[suite] >= ABORT_AFTER_ERRORS and not self.ok.get(suite):
+            raise SuiteAborted(f"{suite}: first {ABORT_AFTER_ERRORS} attempts all failed")
+
+    def health(self, suite: str) -> dict:
+        ok, failed = self.ok.get(suite, 0), self.failed.get(suite, 0)
+        attempts = ok + failed
+        return {
+            "attempts": attempts,
+            "errors": failed,
+            "error_rate": round(failed / attempts, 4) if attempts else None,
+        }
 
 
 def usage_fields(calls) -> dict:
@@ -382,6 +413,14 @@ def lookup(summary: dict, path: str):
 def gate(summary: dict) -> list[str]:
     thresholds = json.loads((ROOT / "thresholds.json").read_text("utf-8"))
     failures = []
+    for suite, data in summary["suites"].items():
+        health = data.get("health") or {}
+        if health.get("aborted"):
+            failures.append(f"{suite}: aborted ({health['aborted']})")
+        elif health.get("attempts") == 0:
+            failures.append(f"{suite}: ran but produced no results")
+        elif (health.get("error_rate") or 0) > MAX_ERROR_RATE:
+            failures.append(f"{suite}: error rate {health['error_rate']} > {MAX_ERROR_RATE}")
     for path, minimum in thresholds["minimums"].items():
         if path.split(".")[0] not in summary["suites"]:
             continue  # suite not run in this invocation
@@ -420,6 +459,19 @@ def report(summary: dict, failures: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def run_suite(run: Run, suite: str, args) -> None:
+    if suite == "retrieval":
+        # Retrieval is fast and free, so it always runs the full set: its thresholds are
+        # calibrated on all 70 questions, and an 18-question smoke subset is too noisy to gate.
+        run.summary["suites"]["retrieval"] = run_retrieval(run, False, args.limit)
+    elif suite == "qa":
+        run.summary["suites"]["qa"] = asyncio.run(run_qa(run, args.smoke, args.limit, args.reps))
+    else:
+        run.summary["suites"]["agent"] = asyncio.run(
+            run_agent(run, args.smoke, args.limit, args.reps)
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -446,18 +498,14 @@ def main() -> int:
 
     for suite in suites:
         print(f"running {suite} ...", flush=True)
-        if suite == "retrieval":
-            # Retrieval is fast and free, so it always runs the full set: its thresholds are
-            # calibrated on all 70 questions, and an 18-question smoke subset is too noisy to gate.
-            run.summary["suites"]["retrieval"] = run_retrieval(run, False, args.limit)
-        elif suite == "qa":
-            run.summary["suites"]["qa"] = asyncio.run(
-                run_qa(run, args.smoke, args.limit, args.reps)
-            )
-        else:
-            run.summary["suites"]["agent"] = asyncio.run(
-                run_agent(run, args.smoke, args.limit, args.reps)
-            )
+        try:
+            run_suite(run, suite, args)
+        except SuiteAborted as exc:
+            print(f"ABORTED {exc}", flush=True)
+            run.summary["suites"][suite] = {"health": {**run.health(suite), "aborted": str(exc)}}
+            continue
+        if suite != "retrieval":
+            run.summary["suites"][suite]["health"] = run.health(suite)
 
     from app.providers import make_provider, resolve_provider_name
 

@@ -100,3 +100,55 @@ def test_wilson_interval_bounds():
     lo, hi = metrics.wilson(10, 10)
     assert hi == 1.0 and 0.6 < lo < 0.75
     assert metrics.wilson(0, 0) == (0.0, 0.0)
+
+
+def _run(tmp_path, monkeypatch):
+    from evals import run as R
+
+    monkeypatch.setattr(R, "ROOT", tmp_path)
+    (tmp_path / "thresholds.json").write_text('{"minimums": {"qa.faithful": 0.9}}')
+    return R, R.Run("t")
+
+
+def test_suite_aborts_when_first_attempts_all_fail(tmp_path, monkeypatch, capsys):
+    import pytest
+
+    R, run = _run(tmp_path, monkeypatch)
+    run.error("qa", "a", 0, "NotFoundError", "Traceback...\nNotFoundError: model not found")
+    run.error("qa", "b", 0, "NotFoundError", "x")
+    with pytest.raises(R.SuiteAborted):
+        run.error("qa", "c", 0, "NotFoundError", "x")
+    assert "model not found" in capsys.readouterr().out  # root cause reaches the CI log
+
+
+def test_no_abort_once_a_case_has_succeeded(tmp_path, monkeypatch):
+    R, run = _run(tmp_path, monkeypatch)
+    run.result({"suite": "qa"})
+    for i in range(5):
+        run.error("qa", str(i), 0, "Timeout", "x")
+    assert run.health("qa") == {"attempts": 6, "errors": 5, "error_rate": 0.8333}
+
+
+def test_gate_fails_on_errors_even_when_metrics_are_empty(tmp_path, monkeypatch):
+    # Regression: a run where every case errored passed the gate because no metric had data.
+    R, _ = _run(tmp_path, monkeypatch)
+    aborted = {"suites": {"qa": {"health": {"attempts": 3, "errors": 3, "aborted": "x"}}}}
+    assert R.gate(aborted)
+    noisy = {
+        "suites": {
+            "qa": {
+                "faithful": {"mean": 1.0},
+                "health": {"attempts": 10, "errors": 5, "error_rate": 0.5},
+            }
+        }
+    }
+    assert any("error rate" in f for f in R.gate(noisy))
+    healthy = {
+        "suites": {
+            "qa": {
+                "faithful": {"mean": 0.95},
+                "health": {"attempts": 10, "errors": 1, "error_rate": 0.1},
+            }
+        }
+    }
+    assert R.gate(healthy) == []
