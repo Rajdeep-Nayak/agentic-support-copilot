@@ -29,3 +29,12 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (bakes in the embedding and reranker models)
+        run: docker build -t support-copilot:ci .
+      - name: Smoke-test the image
+        run: docker run --rm support-copilot:ci python -c "import app.main, mcp_server.novamart_ops"
