@@ -2,10 +2,9 @@
 
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel, Field
 
-from app.config import get_settings
+from app.providers import Provider
 
 TRIAGE_PROMPT = """Classify this NovaMart customer support message. needs_human is true only when
 the customer explicitly asks for a human, threatens legal action, reports a safety issue or
@@ -29,19 +28,9 @@ class Triage(BaseModel):
     summary: str = Field(description="One sentence summary of what the customer wants.")
 
 
-async def triage(client: anthropic.AsyncAnthropic, message: str) -> Triage:
-    s = get_settings()
-    response = await client.beta.messages.parse(
-        model=s.llm_model,
-        max_tokens=2000,
-        system=TRIAGE_PROMPT,
-        messages=[{"role": "user", "content": message}],
-        output_format=Triage,
-        output_config={"effort": "low"},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-    )
-    if response.stop_reason == "refusal" or response.parsed_output is None:
+async def triage(provider: Provider, message: str) -> Triage:
+    result = await provider.structured(TRIAGE_PROMPT, message, Triage, effort="low")
+    if result.parsed is None:  # refusal or unparseable: let a person look at it
         return Triage(
             intent="other",
             priority="high",
@@ -49,4 +38,4 @@ async def triage(client: anthropic.AsyncAnthropic, message: str) -> Triage:
             needs_human=True,
             summary="Message could not be classified automatically.",
         )
-    return response.parsed_output
+    return result.parsed

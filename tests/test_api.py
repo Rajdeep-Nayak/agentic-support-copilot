@@ -3,7 +3,8 @@ from contextlib import contextmanager
 from fastapi.testclient import TestClient
 
 from app import main
-from app.llm import Answer, build_user_message
+from app.llm import build_user_message
+from app.providers import AssistantTurn
 from app.retrieval import Hit
 
 HIT = Hit(1, "refunds", 2, "Refund timelines", "UPI: 2 to 3 business days.", 0.9)
@@ -16,9 +17,13 @@ def test_ask_returns_answer_with_sources(monkeypatch):
 
     monkeypatch.setattr(main.db, "connect", fake_connect)
     monkeypatch.setattr(main.retrieval, "search", lambda conn, q: [HIT])
-    monkeypatch.setattr(
-        main.llm, "answer", lambda q, hits: Answer("2 to 3 days [refunds#2]", "end_turn", 100, 12)
-    )
+
+    async def fake_answer(q, hits):
+        return AssistantTurn(
+            [{"type": "text", "text": "2 to 3 days [refunds#2]"}], "end_turn", "test-model", 100, 12
+        )
+
+    monkeypatch.setattr(main.llm, "answer", fake_answer)
 
     res = TestClient(main.app).post("/ask", json={"question": "How long do UPI refunds take?"})
     assert res.status_code == 200

@@ -1,4 +1,4 @@
-.PHONY: install up ingest seed dev mcp test lint
+.PHONY: install up ingest seed dev mcp test lint eval eval-smoke
 
 install:
 	pip install -e ".[dev]"
@@ -23,3 +23,9 @@ test:
 
 lint:
 	ruff check . && ruff format --check .
+
+eval:
+	python -m evals.run all
+
+eval-smoke:
+	python -m evals.run all --smoke --gate

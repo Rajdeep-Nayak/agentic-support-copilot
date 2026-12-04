@@ -1,11 +1,7 @@
-"""Grounded answer generation with Claude."""
-
-from dataclasses import dataclass
-from functools import lru_cache
-
-import anthropic
+"""Grounded answer generation for the /ask endpoint."""
 
 from app.config import get_settings
+from app.providers import AssistantTurn, Provider, get_provider
 from app.retrieval import Hit
 
 SYSTEM_PROMPT = """You are the customer support assistant for NovaMart, an Indian online store.
@@ -15,18 +11,7 @@ If the excerpts do not contain the answer, say you don't know and offer to conne
 with a human agent. Never invent policies, amounts, or timelines.
 Keep answers short and friendly."""
 
-
-@dataclass
-class Answer:
-    text: str
-    stop_reason: str | None
-    input_tokens: int
-    output_tokens: int
-
-
-@lru_cache
-def _client() -> anthropic.Anthropic:
-    return anthropic.Anthropic()
+REFUSAL_REPLY = "Sorry, I can't help with that here. Let me connect you with a human agent."
 
 
 def build_user_message(question: str, hits: list[Hit]) -> str:
@@ -34,25 +19,14 @@ def build_user_message(question: str, hits: list[Hit]) -> str:
     return f"<policy_excerpts>\n{excerpts}\n</policy_excerpts>\n\nCustomer question: {question}"
 
 
-def answer(question: str, hits: list[Hit]) -> Answer:
-    s = get_settings()
-    response = _client().beta.messages.create(
-        model=s.llm_model,
-        max_tokens=4000,
+async def answer(question: str, hits: list[Hit], provider: Provider | None = None) -> AssistantTurn:
+    provider = provider or get_provider()
+    turn = await provider.complete(
         system=SYSTEM_PROMPT,
-        output_config={"effort": s.llm_effort},
         messages=[{"role": "user", "content": build_user_message(question, hits)}],
-        # If a safety classifier declines, the API retries on a suitable fallback model.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+        effort=get_settings().llm_effort,
+        max_tokens=4000,
     )
-    if response.stop_reason == "refusal":
-        text = "Sorry, I can't help with that here. Let me connect you with a human agent."
-    else:
-        text = "".join(b.text for b in response.content if b.type == "text").strip()
-    return Answer(
-        text=text,
-        stop_reason=response.stop_reason,
-        input_tokens=response.usage.input_tokens,
-        output_tokens=response.usage.output_tokens,
-    )
+    if turn.stop_reason == "refusal":
+        turn.content = [{"type": "text", "text": REFUSAL_REPLY}]
+    return turn

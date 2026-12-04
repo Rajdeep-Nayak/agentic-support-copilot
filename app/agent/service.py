@@ -4,7 +4,6 @@ import uuid
 from contextlib import AsyncExitStack
 from typing import Any
 
-import anthropic
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from mcp.client.client import Client
@@ -12,6 +11,7 @@ from mcp.client.client import Client
 from app.agent.graph import build_graph
 from app.agent.tools import ToolGateway
 from app.config import get_settings
+from app.providers import get_provider
 
 
 class ThreadError(Exception):
@@ -30,7 +30,7 @@ async def open_agent(stack: AsyncExitStack, mcp_target: Any = None, checkpointer
             AsyncPostgresSaver.from_conn_string(s.database_url)
         )
         await checkpointer.setup()
-    return build_graph(gateway, anthropic.AsyncAnthropic(), checkpointer)
+    return build_graph(gateway, get_provider(), checkpointer)
 
 
 def _text(content: Any) -> str:

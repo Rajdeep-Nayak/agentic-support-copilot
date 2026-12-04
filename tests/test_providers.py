@@ -1,0 +1,107 @@
+"""Format translation for OpenAI-compatible providers (Gemini, Groq, Ollama)."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+from pydantic import BaseModel
+
+from app.providers import OpenAICompatProvider, from_openai_choice, to_openai_messages
+
+
+def test_messages_translate_tool_round_trip():
+    messages = [
+        {"role": "user", "content": "Where is NM1001?"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "", "signature": "x"},
+                {"type": "text", "text": "Checking."},
+                {
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "get_order",
+                    "input": {"order_id": "NM1001"},
+                },
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": '{"status": "delivered"}'},
+                {"type": "tool_result", "tool_use_id": "t2", "content": "nope", "is_error": True},
+            ],
+        },
+    ]
+    out = to_openai_messages("sys", messages)
+    assert out[0] == {"role": "system", "content": "sys"}
+    assert out[2]["content"] == "Checking."  # thinking blocks dropped
+    assert out[2]["tool_calls"][0]["function"] == {
+        "name": "get_order",
+        "arguments": json.dumps({"order_id": "NM1001"}),
+    }
+    assert out[3] == {"role": "tool", "tool_call_id": "t1", "content": '{"status": "delivered"}'}
+    assert out[4]["content"].startswith("ERROR:")
+
+
+def _choice(content=None, calls=None, finish="stop"):
+    tool_calls = [
+        SimpleNamespace(id=i, function=SimpleNamespace(name=n, arguments=a))
+        for i, n, a in (calls or [])
+    ]
+    return SimpleNamespace(
+        message=SimpleNamespace(content=content, tool_calls=tool_calls), finish_reason=finish
+    )
+
+
+def test_tool_calls_come_back_as_tool_use_blocks():
+    blocks, stop = from_openai_choice(
+        _choice(None, [("c1", "get_order", '{"order_id": "A"}')], "tool_calls")
+    )
+    assert stop == "tool_use"
+    assert blocks == [
+        {"type": "tool_use", "id": "c1", "name": "get_order", "input": {"order_id": "A"}}
+    ]
+
+
+def test_bad_tool_json_is_kept_not_crashed():
+    blocks, _ = from_openai_choice(_choice(None, [("c1", "get_order", "{oops")], "tool_calls"))
+    assert blocks[0]["input"] == {"_unparseable_arguments": "{oops"}
+
+
+def test_finish_reasons_map():
+    assert from_openai_choice(_choice("hi", None, "length"))[1] == "max_tokens"
+    assert from_openai_choice(_choice("hi", None, "content_filter"))[1] == "refusal"
+    assert from_openai_choice(_choice("hi"))[1] == "end_turn"
+
+
+class Out(BaseModel):
+    ok: bool
+
+
+class FakeOpenAI:
+    def __init__(self, content):
+        async def create(**kwargs):
+            self.kwargs = kwargs
+            return SimpleNamespace(
+                choices=[_choice(content)],
+                model="gemini-test",
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2),
+            )
+
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+
+def test_structured_output_parses_and_strips_fences():
+    fake = FakeOpenAI('```json\n{"ok": true}\n```')
+    provider = OpenAICompatProvider("gemini-test", "http://x", "k", client=fake)
+    result = asyncio.run(provider.structured("s", "u", Out))
+    assert result.parsed == Out(ok=True)
+    assert result.turn.input_tokens == 10
+    schema = fake.kwargs["response_format"]["json_schema"]["schema"]
+    assert "title" not in schema and "additionalProperties" not in schema
+
+
+def test_structured_output_invalid_json_gives_none():
+    provider = OpenAICompatProvider("m", "http://x", "k", client=FakeOpenAI("not json"))
+    assert asyncio.run(provider.structured("s", "u", Out)).parsed is None

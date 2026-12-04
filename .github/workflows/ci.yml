@@ -38,3 +38,42 @@ jobs:
         run: docker build -t support-copilot:ci .
       - name: Smoke-test the image
         run: docker run --rm support-copilot:ci python -c "import app.main, mcp_server.novamart_ops"
+
+  evals:
+    # Retrieval evals always run (no API key needed). Q&A and agent evals run the smoke set
+    # when a model key is configured as a repository secret, and are skipped otherwise.
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: copilot
+          POSTGRES_PASSWORD: copilot
+          POSTGRES_DB: copilot
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U copilot" --health-interval 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://copilot:copilot@localhost:5432/copilot
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      # Gemini's free tier allows roughly 10 requests a minute: space calls out.
+      COMPAT_MIN_INTERVAL_S: "7"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Check eval datasets
+        run: python -m evals.check_datasets
+      - name: Run evals and enforce thresholds
+        run: python -m evals.run all --smoke --gate --run-id ci-${{ github.run_id }}
+      - name: Upload eval results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: evals/results/
