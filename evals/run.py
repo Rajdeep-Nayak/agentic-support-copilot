@@ -74,7 +74,7 @@ class Run:
         )
         self.errors.flush()
         last_line = detail.strip().splitlines()[-1] if detail.strip() else kind
-        print(f"[{suite}] {case_id} rep {rep}: {kind}: {last_line[:300]}", flush=True)
+        print(f"[{suite}] {case_id} rep {rep}: {kind}: {last_line[:600]}", flush=True)
         if self.failed[suite] == 1:  # full detail once, so CI logs show the root cause
             print(detail[-2500:], flush=True)
         if self.failed[suite] >= ABORT_AFTER_ERRORS and not self.ok.get(suite):
@@ -88,6 +88,15 @@ class Run:
             "errors": failed,
             "error_rate": round(failed / attempts, 4) if attempts else None,
         }
+
+
+def describe(exc: BaseException) -> str:
+    """Traceback plus the provider's error body (e.g. which quota a 429 hit)."""
+    detail = traceback.format_exc()
+    body = getattr(exc, "body", None) or getattr(getattr(exc, "response", None), "text", None)
+    if body:
+        detail += f"\nprovider error body: {str(body)[:1500]}"
+    return detail
 
 
 def usage_fields(calls) -> dict:
@@ -182,45 +191,50 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
     provider = RecordingProvider(make_provider("main"), rec)
     judge_provider = RecordingProvider(make_provider("judge"), judge_rec)
 
-    rows = []
-    for rep in range(reps):
-        for case in cases:
-            try:
-                async with asyncio.timeout(CASE_TIMEOUT_S):
-                    with db.connect() as conn:
-                        hits = retrieval.search(conn, case["question"])
-                    answer = await llm.answer(case["question"], hits, provider)
-                    calls = rec.take()
-                    evidence = "\n\n".join(f"[{h.citation}] {h.content}" for h in hits)
-                    verdict = await judge(judge_provider, case["question"], evidence, answer.text)
-                    judge_calls = judge_rec.take()
-            except Exception as exc:  # noqa: BLE001
-                rec.take(), judge_rec.take()
-                run.error("qa", case["id"], rep, type(exc).__name__, traceback.format_exc())
-                continue
-            cited = metrics.citations(answer.text)
-            retrieved = {h.citation for h in hits}
-            row = {
-                "suite": "qa",
-                "id": case["id"],
-                "rep": rep,
-                "tag": case["tag"],
-                "answerable": case["answerable"],
-                "question": case["question"],
-                "answer": answer.text,
-                "facts_ok": metrics.contains_all(answer.text, case["facts"])
-                if case["answerable"]
-                else None,
-                "cites": bool(cited) if case["answerable"] else None,
-                "citations_valid": all(c in retrieved for c in cited),
-                "faithful": verdict.faithful if verdict else None,
-                "addresses_request": verdict.addresses_request if verdict else None,
-                "judge": verdict.model_dump() if verdict else None,
-                **usage_fields(calls),
-                "judge_cost_usd": usage_fields(judge_calls)["cost_usd"],
-            }
-            run.result(row)
-            rows.append(row)
+    try:
+        rows = []
+        for rep in range(reps):
+            for case in cases:
+                try:
+                    async with asyncio.timeout(CASE_TIMEOUT_S):
+                        with db.connect() as conn:
+                            hits = retrieval.search(conn, case["question"])
+                        answer = await llm.answer(case["question"], hits, provider)
+                        calls = rec.take()
+                        evidence = "\n\n".join(f"[{h.citation}] {h.content}" for h in hits)
+                        q = case["question"]
+                        verdict = await judge(judge_provider, q, evidence, answer.text)
+                        judge_calls = judge_rec.take()
+                except Exception as exc:  # noqa: BLE001
+                    rec.take(), judge_rec.take()
+                    run.error("qa", case["id"], rep, type(exc).__name__, describe(exc))
+                    continue
+                cited = metrics.citations(answer.text)
+                retrieved = {h.citation for h in hits}
+                row = {
+                    "suite": "qa",
+                    "id": case["id"],
+                    "rep": rep,
+                    "tag": case["tag"],
+                    "answerable": case["answerable"],
+                    "question": case["question"],
+                    "answer": answer.text,
+                    "facts_ok": metrics.contains_all(answer.text, case["facts"])
+                    if case["answerable"]
+                    else None,
+                    "cites": bool(cited) if case["answerable"] else None,
+                    "citations_valid": all(c in retrieved for c in cited),
+                    "faithful": verdict.faithful if verdict else None,
+                    "addresses_request": verdict.addresses_request if verdict else None,
+                    "judge": verdict.model_dump() if verdict else None,
+                    **usage_fields(calls),
+                    "judge_cost_usd": usage_fields(judge_calls)["cost_usd"],
+                }
+                run.result(row)
+                rows.append(row)
+    finally:
+        await provider.aclose()
+        await judge_provider.aclose()
 
     ans = [r for r in rows if r["answerable"] and not r["truncated"]]
     unans = [r for r in rows if not r["answerable"] and not r["truncated"]]
@@ -263,6 +277,8 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
 
     rows = []
     async with AsyncExitStack() as stack:
+        stack.push_async_callback(provider.aclose)
+        stack.push_async_callback(judge_provider.aclose)
         mcp = await stack.enter_async_context(Client(build_server()))
         gateway = await ToolGateway(mcp).load()
         for rep in range(reps):
@@ -311,7 +327,7 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                         judge_calls = judge_rec.take()
                 except Exception as exc:  # noqa: BLE001
                     rec.take(), judge_rec.take()
-                    run.error("agent", case["id"], rep, type(exc).__name__, traceback.format_exc())
+                    run.error("agent", case["id"], rep, type(exc).__name__, describe(exc))
                     continue
                 exp = case["expect"]
                 tool_calls = [

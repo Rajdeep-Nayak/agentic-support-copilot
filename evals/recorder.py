@@ -48,3 +48,8 @@ class RecordingProvider:
         result = await self._inner.structured(*args, **kwargs)
         self._rec.calls.append(result.turn)
         return result
+
+    async def aclose(self) -> None:
+        close = getattr(self._inner, "aclose", None)
+        if close:
+            await close()

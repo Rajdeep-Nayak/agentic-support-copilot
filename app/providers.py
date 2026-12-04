@@ -109,6 +109,9 @@ class AnthropicProvider:
         )
         return self._turn(response, time.perf_counter() - start)
 
+    async def aclose(self) -> None:
+        await self._client.close()
+
     async def structured(self, system, user, schema, effort="low", max_tokens=4000):
         start = time.perf_counter()
         response = await self._client.beta.messages.parse(
@@ -235,6 +238,9 @@ class OpenAICompatProvider:
             base_url=base_url, api_key=api_key, max_retries=6
         )
         self._throttle = _Throttle(min_interval_s)
+
+    async def aclose(self) -> None:
+        await self._client.close()
 
     async def _create(self, **kwargs) -> tuple[Any, float]:
         await self._throttle.wait()
