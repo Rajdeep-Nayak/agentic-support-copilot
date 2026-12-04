@@ -11,7 +11,7 @@ full tracing.
 |---|---|---|
 | 1 | Core RAG: chunking, hybrid search (pgvector + Postgres full-text, RRF fusion), cross-encoder rerank, grounded answers with citations | ✅ |
 | 2 | Agent: LangGraph state machine, MCP tool server, human approval for refunds and cancellations, structured triage, Postgres-checkpointed memory | ✅ |
-| 3 | Evals: 75 policy questions + 30 agent tasks, retrieval ablations, action/handoff checks, LLM-as-judge, CI quality gate; pluggable model provider (Claude or a free Gemini tier) | ✅ |
+| 3 | Evals: 75 policy questions + 30 agent tasks, retrieval ablations, action/handoff checks, LLM-as-judge, CI quality gate; pluggable model provider (Claude, or free Groq / Gemini tiers) | ✅ |
 | 4 | ML depth: fine-tuned small model as ticket router, served with vLLM, cost/latency comparison | ⏳ |
 | 5 | Production: OpenTelemetry tracing, Grafana dashboards, guardrails, rate limits, cloud deploy, load test | ⏳ |
 
@@ -84,12 +84,14 @@ Thresholds live in `evals/thresholds.json`; CI fails the PR if any metric drops 
 
 ## Model providers
 
-`LLM_PROVIDER=auto` uses Claude when `ANTHROPIC_API_KEY` is set. Without it, set `GEMINI_API_KEY` (free from Google AI Studio) and the app talks to Gemini through its OpenAI-compatible API. Groq, OpenRouter or a local Ollama work the same way with `LLM_API_KEY`, `COMPAT_BASE_URL` and `COMPAT_MODEL`. The agent, triage, `/ask` and the eval judge only see one small interface (`app/providers.py`), and conversation state stays in one format, so switching providers needs no code change.
+`LLM_PROVIDER=auto` uses Claude when `ANTHROPIC_API_KEY` is set. Without it, set `GROQ_API_KEY` (free from console.groq.com; `gpt-oss-120b` answers, `gpt-oss-20b` judges) or `GEMINI_API_KEY` (free from Google AI Studio, but only ~20 requests a day per model, fine for trying the app, too few for evals). Both go through the OpenAI-compatible API. OpenRouter or a local Ollama work the same way with `LLM_API_KEY`, `COMPAT_BASE_URL` and `COMPAT_MODEL`. A daily-quota 429 fails fast as `QuotaExhausted` instead of retrying for minutes.
+
+CI runs the retrieval evals on every push (deterministic, no key). The Q&A and agent evals spend model quota, so they run nightly, from the Actions tab, or on a PR labelled `run-model-evals`. The agent, triage, `/ask` and the eval judge only see one small interface (`app/providers.py`), and conversation state stays in one format, so switching providers needs no code change.
 
 ## Run it locally
 
 ```bash
-cp .env.example .env          # add ANTHROPIC_API_KEY, or a free GEMINI_API_KEY
+cp .env.example .env          # add ANTHROPIC_API_KEY, or a free GROQ_API_KEY
 docker compose up -d --build  # Postgres + pgvector and the API
 make ingest                   # chunk, embed and load data/policies/*.md
 make seed                     # demo customers C001-C003 and their orders

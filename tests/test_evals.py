@@ -152,3 +152,12 @@ def test_gate_fails_on_errors_even_when_metrics_are_empty(tmp_path, monkeypatch)
         }
     }
     assert R.gate(healthy) == []
+
+
+def test_daily_quota_aborts_immediately_even_after_successes(tmp_path, monkeypatch):
+    import pytest
+
+    R, run = _run(tmp_path, monkeypatch)
+    run.result({"suite": "qa"})
+    with pytest.raises(R.SuiteAborted, match="daily"):
+        run.error("qa", "a", 0, "QuotaExhausted", "QuotaExhausted: daily quota used up")

@@ -77,6 +77,8 @@ class Run:
         print(f"[{suite}] {case_id} rep {rep}: {kind}: {last_line[:600]}", flush=True)
         if self.failed[suite] == 1:  # full detail once, so CI logs show the root cause
             print(detail[-2500:], flush=True)
+        if kind == "QuotaExhausted":  # a daily quota: every later case would fail the same way
+            raise SuiteAborted(f"{suite}: {last_line[:300]}")
         if self.failed[suite] >= ABORT_AFTER_ERRORS and not self.ok.get(suite):
             raise SuiteAborted(f"{suite}: first {ABORT_AFTER_ERRORS} attempts all failed")
 
@@ -507,7 +509,7 @@ def main() -> int:
     run = Run(args.run_id)
     suites = ["retrieval", "qa", "agent"] if args.suite == "all" else [args.suite]
     needs_key = {"qa", "agent"} & set(suites)
-    keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GEMINI_API_KEY")
+    keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
     if needs_key and not any(os.environ.get(k) for k in keys):
         print(f"no model API key set ({', '.join(keys)}): skipping {sorted(needs_key)}")
         suites = [s for s in suites if s not in needs_key]
