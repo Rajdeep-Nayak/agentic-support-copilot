@@ -310,6 +310,11 @@ class OpenAICompatProvider:
                 if attempt == self.MAX_ATTEMPTS - 1:
                     raise
                 await asyncio.sleep(retry_after_s(exc, attempt))
+            except openai.BadRequestError as exc:
+                # Groq rejects a structured-output sample that fails its own schema check;
+                # a fresh sample usually passes.
+                if "json_validate_failed" not in _error_text(exc) or attempt >= 2:
+                    raise
             except (openai.APIConnectionError, openai.InternalServerError):
                 if attempt == self.MAX_ATTEMPTS - 1:
                     raise

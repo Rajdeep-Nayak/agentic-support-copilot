@@ -207,6 +207,11 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
                         q = case["question"]
                         verdict = await judge(judge_provider, q, evidence, answer.text)
                         judge_calls = judge_rec.take()
+                        if verdict and not verdict.faithful:
+                            print(
+                                f"[qa] {case['id']} unfaithful: {verdict.faithful_reason[:400]!r}",
+                                flush=True,
+                            )
                 except Exception as exc:  # noqa: BLE001
                     rec.take(), judge_rec.take()
                     run.error("qa", case["id"], rep, type(exc).__name__, describe(exc))
@@ -329,6 +334,13 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                                 reply,
                             )
                         judge_calls = judge_rec.take()
+                        if verdict and not verdict.faithful:  # judge reasons belong in the log
+                            print(
+                                f"[agent] {case['id']} unfaithful: "
+                                f"{verdict.faithful_reason[:400]!r}"
+                                f" | reply: {reply[:300]!r}",
+                                flush=True,
+                            )
                 except Exception as exc:  # noqa: BLE001
                     rec.take(), judge_rec.take()
                     run.error("agent", case["id"], rep, type(exc).__name__, describe(exc))
