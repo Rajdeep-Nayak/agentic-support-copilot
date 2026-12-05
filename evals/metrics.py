@@ -3,7 +3,7 @@
 import math
 import re
 
-CITATION = re.compile(r"\[([a-z0-9-]+#\d+)\]")
+from app.citations import citations as parse_citations
 
 
 def norm(text: str) -> str:
@@ -24,7 +24,7 @@ def contains_any(text: str, phrases: list[str]) -> bool:
 
 
 def citations(text: str) -> list[str]:
-    return CITATION.findall(text)
+    return parse_citations(text)
 
 
 def first_hit_rank(chunks: list[str], evidence: str) -> int | None:

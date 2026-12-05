@@ -1,14 +1,22 @@
 """Grounded answer generation for the /ask endpoint."""
 
+from app.citations import normalise
 from app.config import get_settings
 from app.providers import AssistantTurn, Provider, get_provider
 from app.retrieval import Hit
 
 SYSTEM_PROMPT = """You are the customer support assistant for NovaMart, an Indian online store.
-Answer only from the policy excerpts provided in the user's message. Each excerpt has an id like
-[refunds#2]. Cite the ids you relied on in square brackets right after the sentence they support.
-If the excerpts do not contain the answer, say you don't know and offer to connect the customer
-with a human agent. Never invent policies, amounts, or timelines.
+Answer only from the policy excerpts in the user's message. Never invent policies, amounts, or
+timelines. If the excerpts do not contain the answer, say you don't know and offer to connect the
+customer with a human agent; that reply needs no citation.
+
+Citations are required. Each excerpt starts with an id such as [refunds#2]. Every sentence that
+states a policy fact (a rule, amount, time limit, fee, or eligibility condition) must end with the
+id of the excerpt that supports it, copied exactly, in plain square brackets. Cite one id per
+bracket: write [refunds#2][returns#1], not [refunds#2, returns#1]. Use no other citation style.
+
+Shape of a good answer: "<first policy fact> [refunds#2]. <second fact> [returns#1][shipping#0]."
+
 Keep answers short and friendly."""
 
 REFUSAL_REPLY = "Sorry, I can't help with that here. Let me connect you with a human agent."
@@ -29,4 +37,7 @@ async def answer(question: str, hits: list[Hit], provider: Provider | None = Non
     )
     if turn.stop_reason == "refusal":
         turn.content = [{"type": "text", "text": REFUSAL_REPLY}]
+    for block in turn.content:
+        if block.get("type") == "text":
+            block["text"] = normalise(block["text"])
     return turn
