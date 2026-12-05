@@ -19,6 +19,7 @@ from langgraph.types import interrupt
 
 from app.agent.tools import ToolGateway
 from app.agent.triage import triage as classify
+from app.citations import normalise as normalise_citations
 from app.config import get_settings
 from app.providers import Provider
 
@@ -29,7 +30,12 @@ How to work:
 - Look things up before answering. Use get_order or list_customer_orders for anything about a
   specific order, and search_policies for rules, fees and timelines. Don't answer policy
   questions from memory.
-- Cite the policy excerpt ids you relied on in square brackets, like [refunds#2].
+- Every policy fact you state (a rule, fee, time limit, refund timeline, payment method or
+  eligibility condition) must come from a search_policies result in this conversation and end
+  with that excerpt's id in square brackets, one id per bracket: [refunds#2][returns#1]. If no
+  result you have covers it, search again or leave it out. Don't fill gaps with typical
+  e-commerce practice.
+- Order facts (status, amounts, dates, where a refund goes) come only from tool results.
 - Check the policy allows an action before you request it. cancel_order and issue_refund are
   reviewed by a human supervisor before they run, so request them when the policy supports it,
   and don't tell the customer an action is done until the tool result confirms it.
@@ -84,6 +90,9 @@ def build_graph(gateway: ToolGateway, provider: Provider, checkpointer: Any):
             tools=gateway.tool_defs,
             effort=settings.agent_effort,
         )
+        for block in turn.content:
+            if block.get("type") == "text":
+                block["text"] = normalise_citations(block["text"])
         update: dict = {"messages": [{"role": "assistant", "content": turn.content}]}
         if turn.stop_reason == "refusal":
             update["messages"][0]["content"].append({"type": "text", "text": HANDOFF_REPLY})
