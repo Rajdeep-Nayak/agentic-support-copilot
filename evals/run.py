@@ -37,6 +37,18 @@ def load(name: str, smoke: bool, limit: int | None) -> list[dict]:
     return rows[:limit] if limit else rows
 
 
+# Stop a suite early when its first attempts all fail: a wrong model id, a bad key or an
+# exhausted quota fails every case, and retrying each one only burns time and rate limit.
+ABORT_AFTER_ERRORS = 3
+# A run where more than this share of attempts never produced a gradable output fails the gate:
+# scores computed from the few survivors don't describe the system.
+MAX_ERROR_RATE = 0.2
+
+
+class SuiteAborted(Exception):
+    pass
+
+
 class Run:
     def __init__(self, run_id: str):
         self.dir = ROOT / "results" / run_id
@@ -44,12 +56,16 @@ class Run:
         self.results = (self.dir / "results.jsonl").open("a", encoding="utf-8")
         self.errors = (self.dir / "errors.jsonl").open("a", encoding="utf-8")
         self.summary: dict = {"run_id": run_id, "suites": {}}
+        self.ok: dict[str, int] = {}
+        self.failed: dict[str, int] = {}
 
     def result(self, row: dict) -> None:
+        self.ok[row["suite"]] = self.ok.get(row["suite"], 0) + 1
         self.results.write(dumps(row) + "\n")
         self.results.flush()
 
     def error(self, suite: str, case_id: str, rep: int, kind: str, detail: str) -> None:
+        self.failed[suite] = self.failed.get(suite, 0) + 1
         self.errors.write(
             dumps(
                 {"suite": suite, "id": case_id, "rep": rep, "class": kind, "detail": detail[-2000:]}
@@ -57,6 +73,32 @@ class Run:
             + "\n"
         )
         self.errors.flush()
+        last_line = detail.strip().splitlines()[-1] if detail.strip() else kind
+        print(f"[{suite}] {case_id} rep {rep}: {kind}: {last_line[:600]}", flush=True)
+        if self.failed[suite] == 1:  # full detail once, so CI logs show the root cause
+            print(detail[-2500:], flush=True)
+        if kind == "QuotaExhausted":  # a daily quota: every later case would fail the same way
+            raise SuiteAborted(f"{suite}: {last_line[:300]}")
+        if self.failed[suite] >= ABORT_AFTER_ERRORS and not self.ok.get(suite):
+            raise SuiteAborted(f"{suite}: first {ABORT_AFTER_ERRORS} attempts all failed")
+
+    def health(self, suite: str) -> dict:
+        ok, failed = self.ok.get(suite, 0), self.failed.get(suite, 0)
+        attempts = ok + failed
+        return {
+            "attempts": attempts,
+            "errors": failed,
+            "error_rate": round(failed / attempts, 4) if attempts else None,
+        }
+
+
+def describe(exc: BaseException) -> str:
+    """Traceback plus the provider's error body (e.g. which quota a 429 hit)."""
+    detail = traceback.format_exc()
+    body = getattr(exc, "body", None) or getattr(getattr(exc, "response", None), "text", None)
+    if body:
+        detail += f"\nprovider error body: {str(body)[:1500]}"
+    return detail
 
 
 def usage_fields(calls) -> dict:
@@ -151,45 +193,50 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
     provider = RecordingProvider(make_provider("main"), rec)
     judge_provider = RecordingProvider(make_provider("judge"), judge_rec)
 
-    rows = []
-    for rep in range(reps):
-        for case in cases:
-            try:
-                async with asyncio.timeout(CASE_TIMEOUT_S):
-                    with db.connect() as conn:
-                        hits = retrieval.search(conn, case["question"])
-                    answer = await llm.answer(case["question"], hits, provider)
-                    calls = rec.take()
-                    evidence = "\n\n".join(f"[{h.citation}] {h.content}" for h in hits)
-                    verdict = await judge(judge_provider, case["question"], evidence, answer.text)
-                    judge_calls = judge_rec.take()
-            except Exception as exc:  # noqa: BLE001
-                rec.take(), judge_rec.take()
-                run.error("qa", case["id"], rep, type(exc).__name__, traceback.format_exc())
-                continue
-            cited = metrics.citations(answer.text)
-            retrieved = {h.citation for h in hits}
-            row = {
-                "suite": "qa",
-                "id": case["id"],
-                "rep": rep,
-                "tag": case["tag"],
-                "answerable": case["answerable"],
-                "question": case["question"],
-                "answer": answer.text,
-                "facts_ok": metrics.contains_all(answer.text, case["facts"])
-                if case["answerable"]
-                else None,
-                "cites": bool(cited) if case["answerable"] else None,
-                "citations_valid": all(c in retrieved for c in cited),
-                "faithful": verdict.faithful if verdict else None,
-                "addresses_request": verdict.addresses_request if verdict else None,
-                "judge": verdict.model_dump() if verdict else None,
-                **usage_fields(calls),
-                "judge_cost_usd": usage_fields(judge_calls)["cost_usd"],
-            }
-            run.result(row)
-            rows.append(row)
+    try:
+        rows = []
+        for rep in range(reps):
+            for case in cases:
+                try:
+                    async with asyncio.timeout(CASE_TIMEOUT_S):
+                        with db.connect() as conn:
+                            hits = retrieval.search(conn, case["question"])
+                        answer = await llm.answer(case["question"], hits, provider)
+                        calls = rec.take()
+                        evidence = "\n\n".join(f"[{h.citation}] {h.content}" for h in hits)
+                        q = case["question"]
+                        verdict = await judge(judge_provider, q, evidence, answer.text)
+                        judge_calls = judge_rec.take()
+                except Exception as exc:  # noqa: BLE001
+                    rec.take(), judge_rec.take()
+                    run.error("qa", case["id"], rep, type(exc).__name__, describe(exc))
+                    continue
+                cited = metrics.citations(answer.text)
+                retrieved = {h.citation for h in hits}
+                row = {
+                    "suite": "qa",
+                    "id": case["id"],
+                    "rep": rep,
+                    "tag": case["tag"],
+                    "answerable": case["answerable"],
+                    "question": case["question"],
+                    "answer": answer.text,
+                    "facts_ok": metrics.contains_all(answer.text, case["facts"])
+                    if case["answerable"]
+                    else None,
+                    "cites": bool(cited) if case["answerable"] else None,
+                    "citations_valid": all(c in retrieved for c in cited),
+                    "faithful": verdict.faithful if verdict else None,
+                    "addresses_request": verdict.addresses_request if verdict else None,
+                    "judge": verdict.model_dump() if verdict else None,
+                    **usage_fields(calls),
+                    "judge_cost_usd": usage_fields(judge_calls)["cost_usd"],
+                }
+                run.result(row)
+                rows.append(row)
+    finally:
+        await provider.aclose()
+        await judge_provider.aclose()
 
     ans = [r for r in rows if r["answerable"] and not r["truncated"]]
     unans = [r for r in rows if not r["answerable"] and not r["truncated"]]
@@ -232,6 +279,8 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
 
     rows = []
     async with AsyncExitStack() as stack:
+        stack.push_async_callback(provider.aclose)
+        stack.push_async_callback(judge_provider.aclose)
         mcp = await stack.enter_async_context(Client(build_server()))
         gateway = await ToolGateway(mcp).load()
         for rep in range(reps):
@@ -280,7 +329,7 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                         judge_calls = judge_rec.take()
                 except Exception as exc:  # noqa: BLE001
                     rec.take(), judge_rec.take()
-                    run.error("agent", case["id"], rep, type(exc).__name__, traceback.format_exc())
+                    run.error("agent", case["id"], rep, type(exc).__name__, describe(exc))
                     continue
                 exp = case["expect"]
                 tool_calls = [
@@ -382,6 +431,14 @@ def lookup(summary: dict, path: str):
 def gate(summary: dict) -> list[str]:
     thresholds = json.loads((ROOT / "thresholds.json").read_text("utf-8"))
     failures = []
+    for suite, data in summary["suites"].items():
+        health = data.get("health") or {}
+        if health.get("aborted"):
+            failures.append(f"{suite}: aborted ({health['aborted']})")
+        elif health.get("attempts") == 0:
+            failures.append(f"{suite}: ran but produced no results")
+        elif (health.get("error_rate") or 0) > MAX_ERROR_RATE:
+            failures.append(f"{suite}: error rate {health['error_rate']} > {MAX_ERROR_RATE}")
     for path, minimum in thresholds["minimums"].items():
         if path.split(".")[0] not in summary["suites"]:
             continue  # suite not run in this invocation
@@ -420,6 +477,19 @@ def report(summary: dict, failures: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def run_suite(run: Run, suite: str, args) -> None:
+    if suite == "retrieval":
+        # Retrieval is fast and free, so it always runs the full set: its thresholds are
+        # calibrated on all 70 questions, and an 18-question smoke subset is too noisy to gate.
+        run.summary["suites"]["retrieval"] = run_retrieval(run, False, args.limit)
+    elif suite == "qa":
+        run.summary["suites"]["qa"] = asyncio.run(run_qa(run, args.smoke, args.limit, args.reps))
+    else:
+        run.summary["suites"]["agent"] = asyncio.run(
+            run_agent(run, args.smoke, args.limit, args.reps)
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -439,25 +509,21 @@ def main() -> int:
     run = Run(args.run_id)
     suites = ["retrieval", "qa", "agent"] if args.suite == "all" else [args.suite]
     needs_key = {"qa", "agent"} & set(suites)
-    keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GEMINI_API_KEY")
+    keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
     if needs_key and not any(os.environ.get(k) for k in keys):
         print(f"no model API key set ({', '.join(keys)}): skipping {sorted(needs_key)}")
         suites = [s for s in suites if s not in needs_key]
 
     for suite in suites:
         print(f"running {suite} ...", flush=True)
-        if suite == "retrieval":
-            # Retrieval is fast and free, so it always runs the full set: its thresholds are
-            # calibrated on all 70 questions, and an 18-question smoke subset is too noisy to gate.
-            run.summary["suites"]["retrieval"] = run_retrieval(run, False, args.limit)
-        elif suite == "qa":
-            run.summary["suites"]["qa"] = asyncio.run(
-                run_qa(run, args.smoke, args.limit, args.reps)
-            )
-        else:
-            run.summary["suites"]["agent"] = asyncio.run(
-                run_agent(run, args.smoke, args.limit, args.reps)
-            )
+        try:
+            run_suite(run, suite, args)
+        except SuiteAborted as exc:
+            print(f"ABORTED {exc}", flush=True)
+            run.summary["suites"][suite] = {"health": {**run.health(suite), "aborted": str(exc)}}
+            continue
+        if suite != "retrieval":
+            run.summary["suites"][suite]["health"] = run.health(suite)
 
     from app.providers import make_provider, resolve_provider_name
 

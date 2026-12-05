@@ -109,6 +109,9 @@ class AnthropicProvider:
         )
         return self._turn(response, time.perf_counter() - start)
 
+    async def aclose(self) -> None:
+        await self._client.close()
+
     async def structured(self, system, user, schema, effort="low", max_tokens=4000):
         start = time.perf_counter()
         response = await self._client.beta.messages.parse(
@@ -129,6 +132,56 @@ class AnthropicProvider:
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+
+@dataclass(frozen=True)
+class CompatPreset:
+    key_env: str
+    base_url: str
+    model: str
+    judge_model: str
+
+
+# Checked in order; the first key that is set wins. LLM_API_KEY means "custom": bring your own
+# COMPAT_BASE_URL / COMPAT_MODEL. Groq is preferred over Gemini because Gemini's free tier
+# allows only ~20 requests a day per model, too few for an eval run.
+COMPAT_PRESETS = (
+    CompatPreset("LLM_API_KEY", "", "", ""),
+    # Separate main and judge models: Groq's free quotas are per model, so the judge's
+    # tokens don't eat into the agent's daily budget.
+    CompatPreset("GROQ_API_KEY", GROQ_BASE_URL, "openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+    CompatPreset("GEMINI_API_KEY", GEMINI_BASE_URL, GEMINI_DEFAULT_MODEL, ""),
+)
+
+
+class QuotaExhausted(RuntimeError):
+    """A daily (not per-minute) quota is used up; retrying today is pointless."""
+
+
+def _error_text(exc: Exception) -> str:
+    body = getattr(exc, "body", None)
+    return f"{exc} {json.dumps(body, default=str) if body is not None else ''}"
+
+
+def is_daily_quota(exc: Exception) -> bool:
+    """Gemini says 'PerDay' / 'per day'; Groq says 'tokens per day (TPD)' / 'requests per day'."""
+    text = _error_text(exc).lower()
+    return "perday" in text or "per day" in text
+
+
+def retry_after_s(exc: Exception, attempt: int) -> float:
+    """Honour the server's retry-after (per-minute limits), capped; else exponential backoff."""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        return min(float(headers.get("retry-after", "")), 65.0)
+    except ValueError:
+        return min(2.0**attempt * 2, 60.0)
+
+
+def compat_preset() -> CompatPreset | None:
+    return next((p for p in COMPAT_PRESETS if os.environ.get(p.key_env)), None)
+
 
 _FINISH = {"tool_calls": "tool_use", "length": "max_tokens", "content_filter": "refusal"}
 
@@ -219,6 +272,7 @@ class _Throttle:
 
 class OpenAICompatProvider:
     name = "openai_compat"
+    MAX_ATTEMPTS = 6
 
     def __init__(
         self,
@@ -232,15 +286,35 @@ class OpenAICompatProvider:
 
         self.model = model
         self._client = client or openai.AsyncOpenAI(
-            base_url=base_url, api_key=api_key, max_retries=6
+            base_url=base_url,
+            api_key=api_key,
+            max_retries=0,  # 429s are handled in _create
         )
         self._throttle = _Throttle(min_interval_s)
 
+    async def aclose(self) -> None:
+        await self._client.close()
+
     async def _create(self, **kwargs) -> tuple[Any, float]:
-        await self._throttle.wait()
-        start = time.perf_counter()
-        response = await self._client.chat.completions.create(model=self.model, **kwargs)
-        return response, time.perf_counter() - start
+        import openai
+
+        for attempt in range(self.MAX_ATTEMPTS):
+            await self._throttle.wait()
+            start = time.perf_counter()
+            try:
+                response = await self._client.chat.completions.create(model=self.model, **kwargs)
+                return response, time.perf_counter() - start
+            except openai.RateLimitError as exc:
+                if is_daily_quota(exc):
+                    raise QuotaExhausted(f"{self.model}: daily free-tier quota used up") from exc
+                if attempt == self.MAX_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(retry_after_s(exc, attempt))
+            except (openai.APIConnectionError, openai.InternalServerError):
+                if attempt == self.MAX_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(min(2**attempt, 30))
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _turn(response: Any, blocks: list[dict], stop: str, latency: float) -> AssistantTurn:
@@ -310,7 +384,7 @@ def resolve_provider_name() -> str:
         return choice
     if os.environ.get("ANTHROPIC_API_KEY"):
         return "anthropic"
-    if os.environ.get("LLM_API_KEY") or os.environ.get("GEMINI_API_KEY"):
+    if compat_preset():
         return "openai_compat"
     return "anthropic"  # fails with a clear auth error on first use
 
@@ -323,9 +397,14 @@ def make_provider(role: str = "main") -> Provider:
         model = (s.judge_model or "claude-haiku-5-5") if role == "judge" else s.llm_model
         return AnthropicProvider(model)
     if name == "openai_compat":
-        api_key = os.environ.get("LLM_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
-        model = (s.judge_model or s.compat_model) if role == "judge" else s.compat_model
-        return OpenAICompatProvider(model, s.compat_base_url, api_key, s.compat_min_interval_s)
+        preset = compat_preset() or CompatPreset("", GEMINI_BASE_URL, GEMINI_DEFAULT_MODEL, "")
+        main = s.compat_model or preset.model
+        model = (s.judge_model or preset.judge_model or main) if role == "judge" else main
+        base_url = s.compat_base_url or preset.base_url
+        if not (model and base_url):
+            raise ValueError("LLM_API_KEY needs COMPAT_BASE_URL and COMPAT_MODEL")
+        api_key = os.environ.get(preset.key_env, "") if preset.key_env else ""
+        return OpenAICompatProvider(model, base_url, api_key, s.compat_min_interval_s)
     raise ValueError(f"unknown LLM_PROVIDER {name!r}")
 
 
@@ -337,8 +416,11 @@ def get_provider() -> Provider:
 __all__ = [
     "AnthropicProvider",
     "AssistantTurn",
+    "COMPAT_PRESETS",
     "GEMINI_BASE_URL",
     "GEMINI_DEFAULT_MODEL",
+    "GROQ_BASE_URL",
+    "QuotaExhausted",
     "OpenAICompatProvider",
     "Provider",
     "Structured",

@@ -105,3 +105,61 @@ def test_structured_output_parses_and_strips_fences():
 def test_structured_output_invalid_json_gives_none():
     provider = OpenAICompatProvider("m", "http://x", "k", client=FakeOpenAI("not json"))
     assert asyncio.run(provider.structured("s", "u", Out)).parsed is None
+
+
+def _rate_limit(body, headers=None):
+    import httpx
+    import openai
+
+    req = httpx.Request("POST", "https://x/v1/chat/completions")
+    resp = httpx.Response(429, request=req, headers=headers or {})
+    return openai.RateLimitError("Error code: 429", response=resp, body=body)
+
+
+def test_daily_quota_is_told_apart_from_per_minute_limits():
+    from app.providers import is_daily_quota, retry_after_s
+
+    gemini = [{"error": {"details": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel"}]}}]
+    groq = {"error": {"message": "Rate limit reached on tokens per day (TPD): Limit 200000"}}
+    per_minute = {"error": {"message": "Rate limit reached on tokens per minute (TPM)"}}
+    assert is_daily_quota(_rate_limit(gemini))
+    assert is_daily_quota(_rate_limit(groq))
+    assert not is_daily_quota(_rate_limit(per_minute))
+    assert retry_after_s(_rate_limit(per_minute, {"retry-after": "7"}), 0) == 7.0
+    assert retry_after_s(_rate_limit(per_minute, {"retry-after": "9999"}), 0) == 65.0
+
+
+def test_daily_quota_fails_fast_without_retrying():
+    import pytest
+
+    from app.providers import QuotaExhausted
+
+    calls = []
+
+    async def create(**kw):
+        calls.append(kw)
+        raise _rate_limit({"error": {"message": "requests per day (RPD) exceeded"}})
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    provider = OpenAICompatProvider("m", "https://x/v1", "k", 0, client=client)
+    with pytest.raises(QuotaExhausted):
+        asyncio.run(provider.complete("sys", [{"role": "user", "content": "hi"}]))
+    assert len(calls) == 1
+
+
+def test_presets_pick_groq_over_gemini_with_separate_judge(monkeypatch):
+    from app.config import get_settings
+    from app.providers import GROQ_BASE_URL, make_provider
+
+    for k in ("ANTHROPIC_API_KEY", "LLM_API_KEY", "COMPAT_MODEL", "COMPAT_BASE_URL", "JUDGE_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "auto")
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    monkeypatch.setenv("GROQ_API_KEY", "q")
+    get_settings.cache_clear()
+    try:
+        main, judge = make_provider("main"), make_provider("judge")
+        assert main.model == "openai/gpt-oss-120b" and judge.model == "openai/gpt-oss-20b"
+        assert str(main._client.base_url).rstrip("/") == GROQ_BASE_URL
+    finally:
+        get_settings.cache_clear()
