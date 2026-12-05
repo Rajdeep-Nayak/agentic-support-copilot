@@ -313,7 +313,10 @@ class OpenAICompatProvider:
             except openai.BadRequestError as exc:
                 # Groq rejects a structured-output sample that fails its own schema check;
                 # a fresh sample usually passes.
-                if "json_validate_failed" not in _error_text(exc) or attempt >= 2:
+                text = _error_text(exc)
+                if not ("json_validate_failed" in text or "output_parse_failed" in text):
+                    raise
+                if attempt >= 2:
                     raise
             except (openai.APIConnectionError, openai.InternalServerError):
                 if attempt == self.MAX_ATTEMPTS - 1:
@@ -333,8 +336,16 @@ class OpenAICompatProvider:
             latency_s=latency,
         )
 
+    def _reasoning(self, effort: str) -> dict:
+        """gpt-oss spends its token budget on reasoning (Groq defaults to medium); map our
+        effort onto reasoning_effort so triage and judging stay cheap on free tiers."""
+        if "gpt-oss" not in self.model:
+            return {}
+        return {"reasoning_effort": {"low": "low", "medium": "medium"}.get(effort, "high")}
+
     async def complete(self, system, messages, tools=None, effort="medium", max_tokens=16000):
         kwargs: dict = {"messages": to_openai_messages(system, messages), "max_tokens": max_tokens}
+        kwargs.update(self._reasoning(effort))
         if tools:
             kwargs["tools"] = [
                 {
@@ -355,6 +366,7 @@ class OpenAICompatProvider:
         response, latency = await self._create(
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             max_tokens=max_tokens,
+            **self._reasoning(effort),
             response_format={
                 "type": "json_schema",
                 "json_schema": {
