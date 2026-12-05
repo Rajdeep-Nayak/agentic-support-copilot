@@ -163,3 +163,35 @@ def test_presets_pick_groq_over_gemini_with_separate_judge(monkeypatch):
         assert str(main._client.base_url).rstrip("/") == GROQ_BASE_URL
     finally:
         get_settings.cache_clear()
+
+
+def test_groq_json_validate_failure_is_retried():
+    import httpx
+    import openai
+
+    calls = []
+    ok = SimpleNamespace(
+        model="m",
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(content="hi", tool_calls=None),
+            )
+        ],
+    )
+
+    async def create(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            req = httpx.Request("POST", "https://x/v1/chat/completions")
+            body = {"code": "json_validate_failed", "message": "Failed to validate JSON"}
+            raise openai.BadRequestError(
+                "Error code: 400", response=httpx.Response(400, request=req), body=body
+            )
+        return ok
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    provider = OpenAICompatProvider("m", "https://x/v1", "k", 0, client=client)
+    turn = asyncio.run(provider.complete("sys", [{"role": "user", "content": "hi"}]))
+    assert turn.text == "hi" and len(calls) == 2

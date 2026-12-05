@@ -86,7 +86,7 @@ Thresholds live in `evals/thresholds.json`; CI fails the PR if any metric drops 
 
 `LLM_PROVIDER=auto` uses Claude when `ANTHROPIC_API_KEY` is set. Without it, set `GROQ_API_KEY` (free from console.groq.com; `gpt-oss-120b` answers, `gpt-oss-20b` judges) or `GEMINI_API_KEY` (free from Google AI Studio, but only ~20 requests a day per model, fine for trying the app, too few for evals). Both go through the OpenAI-compatible API. OpenRouter or a local Ollama work the same way with `LLM_API_KEY`, `COMPAT_BASE_URL` and `COMPAT_MODEL`. A daily-quota 429 fails fast as `QuotaExhausted` instead of retrying for minutes.
 
-CI runs the retrieval evals on every push (deterministic, no key). The Q&A and agent evals spend model quota, so they run nightly, from the Actions tab, or on a PR labelled `run-model-evals`. The agent, triage, `/ask` and the eval judge only see one small interface (`app/providers.py`), and conversation state stays in one format, so switching providers needs no code change.
+CI runs the retrieval evals on every push (deterministic, no key). The Q&A and agent evals spend model quota, so they run weekly, from the Actions tab, or on a PR labelled `run-model-evals`. The agent, triage, `/ask` and the eval judge only see one small interface (`app/providers.py`), and conversation state stays in one format, so switching providers needs no code change.
 
 ## Run it locally
 
