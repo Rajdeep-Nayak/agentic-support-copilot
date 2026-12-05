@@ -6,7 +6,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   schedule:
-    - cron: "30 20 * * *" # nightly model evals, 02:00 IST
+    # Weekly, not nightly: one run uses most of Groq's free 200K tokens/day for gpt-oss-120b,
+    # and PRs labelled run-model-evals need that budget too.
+    - cron: "30 20 * * 0" # Sundays 20:30 UTC (Monday 02:00 IST)
   workflow_dispatch:
 
 jobs:
