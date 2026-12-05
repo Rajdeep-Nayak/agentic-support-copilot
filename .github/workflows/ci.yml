@@ -80,7 +80,7 @@ jobs:
           path: evals/results/
 
   model-evals:
-    # Q&A and agent evals call an LLM, so they cost quota: nightly, on demand, or on a PR
+    # Q&A and agent evals call an LLM, so they cost quota: weekly, on demand, or on a PR
     # labelled "run-model-evals". Free tiers can't afford one run per push.
     if: >-
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
