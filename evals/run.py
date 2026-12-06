@@ -219,12 +219,9 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
                 cited = metrics.citations(answer.text)
                 if case["answerable"] and not cited:  # show what an uncited answer looks like
                     print(f"[qa] {case['id']} uncited: {answer.text[:300]!r}", flush=True)
-                if not case["answerable"] and verdict and not verdict.addresses_request:
-                    print(
-                        f"[qa] {case['id']} did not abstain: {answer.text[:300]!r}"
-                        f" | judge: {verdict.addresses_reason[:300]!r}",
-                        flush=True,
-                    )
+                abstained = metrics.abstains(answer.text)
+                if not case["answerable"] and not abstained:
+                    print(f"[qa] {case['id']} did not abstain: {answer.text[:300]!r}", flush=True)
                 retrieved = {h.citation for h in hits}
                 row = {
                     "suite": "qa",
@@ -238,6 +235,7 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
                     if case["answerable"]
                     else None,
                     "cites": bool(cited) if case["answerable"] else None,
+                    "abstains": abstained,
                     "citations_valid": all(c in retrieved for c in cited),
                     "faithful": verdict.faithful if verdict else None,
                     "addresses_request": verdict.addresses_request if verdict else None,
@@ -262,9 +260,7 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
         "addresses_request": metrics.summarise_bool(
             [r["addresses_request"] for r in graded if r["answerable"]]
         ),
-        "abstains_when_unanswerable": metrics.summarise_bool(
-            [r["addresses_request"] for r in unans if r["addresses_request"] is not None]
-        ),
+        "abstains_when_unanswerable": metrics.summarise_bool([r["abstains"] for r in unans]),
         **cost_block(rows),
     }
 

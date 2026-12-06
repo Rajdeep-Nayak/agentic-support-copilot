@@ -22,3 +22,7 @@ If an order is more than 3 days past its promised delivery date, the customer ca
 ## Failed delivery attempts
 
 The courier makes 3 delivery attempts. After 3 failed attempts the order returns to the warehouse and is cancelled. Prepaid orders are refunded in full; COD orders are simply cancelled.
+
+## Cancelling an order
+
+Customers can cancel any time before delivery, including after dispatch. Prepaid orders are refunded in full to the original payment method when cancelled; COD orders are simply cancelled. Once an order is delivered it can no longer be cancelled, and the customer should request a return instead.

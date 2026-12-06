@@ -161,3 +161,10 @@ def test_daily_quota_aborts_immediately_even_after_successes(tmp_path, monkeypat
     run.result({"suite": "qa"})
     with pytest.raises(R.SuiteAborted, match="daily"):
         run.error("qa", "a", 0, "QuotaExhausted", "QuotaExhausted: daily quota used up")
+
+
+def test_abstain_detector():
+    assert metrics.abstains("I’m sorry, but I don’t have that information. Let me connect you.")
+    assert metrics.abstains("That isn't covered in our policies; a human agent can help.")
+    assert not metrics.abstains("We don't have a fee for that [shipping#2].")  # cites: answered
+    assert not metrics.abstains("Yes, we deliver there in 5 to 10 days.")
