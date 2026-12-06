@@ -103,10 +103,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -e ".[dev]"
-      - name: Run Q&A and agent evals and enforce thresholds
-        run: |
-          python -m evals.run qa --smoke --gate --run-id ci-${{ github.run_id }}-qa
-          python -m evals.run agent --smoke --gate --run-id ci-${{ github.run_id }}-agent
+      - name: Run Q&A evals and enforce thresholds
+        run: python -m evals.run qa --smoke --gate --run-id ci-${{ github.run_id }}-qa
+      - name: Run agent evals and enforce thresholds
+        if: ${{ !cancelled() }} # a Q&A gate failure shouldn't hide the agent's scores
+        run: python -m evals.run agent --smoke --gate --run-id ci-${{ github.run_id }}-agent
       - name: Upload eval results
         if: always()
         uses: actions/upload-artifact@v4

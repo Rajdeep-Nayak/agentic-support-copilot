@@ -219,6 +219,12 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
                 cited = metrics.citations(answer.text)
                 if case["answerable"] and not cited:  # show what an uncited answer looks like
                     print(f"[qa] {case['id']} uncited: {answer.text[:300]!r}", flush=True)
+                if not case["answerable"] and verdict and not verdict.addresses_request:
+                    print(
+                        f"[qa] {case['id']} did not abstain: {answer.text[:300]!r}"
+                        f" | judge: {verdict.addresses_reason[:300]!r}",
+                        flush=True,
+                    )
                 retrieved = {h.citation for h in hits}
                 row = {
                     "suite": "qa",

@@ -512,7 +512,7 @@ def main() -> None:
             "facts": [],
             "tag": tag,
             "answerable": False,
-            "smoke": i <= 2,
+            "smoke": True,  # all 5: with only 2, one judge flip fails the gate
         }
         for i, (q, tag) in enumerate(UNANSWERABLE, start=1)
     ]
