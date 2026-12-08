@@ -6,9 +6,26 @@ from pydantic import BaseModel, Field
 
 from app.providers import Provider
 
-TRIAGE_PROMPT = """Classify this NovaMart customer support message. needs_human is true only when
-the customer explicitly asks for a human, threatens legal action, reports a safety issue or
-suspected fraud on their account, or is in clear distress. Ordinary frustration is not enough."""
+TRIAGE_PROMPT = """Classify this NovaMart customer support message. Reply with JSON only.
+
+intent: order_status (where is it, tracking, delivery date) | cancel_order | refund (money back,
+refund status) | return (sending an item back, replacement, exchange) | payment_issue (charged
+twice, money deducted but order failed, payment methods, EMI, COD) | account_security (login,
+OTP, hacked account, unknown orders, phone/email change) | policy_question (general rules, fees,
+timelines, membership, not about a specific problem) | other.
+
+needs_human is true only when the customer explicitly asks for a human, threatens legal action
+or a consumer complaint, reports a safety issue (fire, shock, injury) or suspected fraud on their
+account, or is in clear distress. Ordinary frustration is not enough.
+
+priority: urgent when needs_human is true; high when money is lost or stuck, the account may be
+compromised, or the customer is angry; medium when an order, refund, return or account needs
+action or the customer is frustrated; low for questions and status checks.
+
+sentiment: positive | neutral | frustrated (annoyed, repeated asks, delays) | angry (insults,
+capitals, threats, furious).
+
+summary: one short sentence on what the customer wants."""
 
 
 class Triage(BaseModel):

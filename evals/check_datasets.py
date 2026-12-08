@@ -3,6 +3,7 @@
 - every evidence phrase exists in its policy doc (otherwise a case can never pass)
 - ids are unique
 - agent tasks reference real customers and orders from the seed data
+- triage labels are valid Triage values, and no test message appears in the router's train data
 """
 
 import json
@@ -44,9 +45,42 @@ def check_agent_tasks() -> list[str]:
     return errors
 
 
+def check_triage_test() -> list[str]:
+    from typing import get_args
+
+    from app.agent.triage import Triage
+
+    allowed = {
+        k: set(get_args(Triage.model_fields[k].annotation))
+        for k in ("intent", "priority", "sentiment")
+    }
+    errors = []
+    train_dir = ROOT.parent / "router" / "data"
+    train = {
+        norm(json.loads(x)["message"])
+        for f in train_dir.glob("*.jsonl")
+        for x in f.read_text("utf-8").splitlines()
+        if x
+    }
+    for case in load("triage_test.jsonl"):
+        for k, ok in allowed.items():
+            if case[k] not in ok:
+                errors.append(f"{case['id']}: {k}={case[k]!r} is not a Triage value")
+        if (case["priority"] == "urgent") != case["needs_human"]:
+            errors.append(f"{case['id']}: priority must be urgent exactly when needs_human")
+        if norm(case["message"]) in train:
+            errors.append(f"{case['id']}: test message leaks into router train data")
+    return errors
+
+
 def main() -> int:
     errors = []
-    for name, check in [("policy_qa", check_policy_qa), ("agent_tasks", check_agent_tasks)]:
+    checks = [
+        ("policy_qa", check_policy_qa),
+        ("agent_tasks", check_agent_tasks),
+        ("triage_test", check_triage_test),
+    ]
+    for name, check in checks:
         ids = [c["id"] for c in load(f"{name}.jsonl")]
         if len(ids) != len(set(ids)):
             errors.append(f"{name}: duplicate ids")

@@ -168,3 +168,41 @@ def test_abstain_detector():
     assert metrics.abstains("That isn't covered in our policies; a human agent can help.")
     assert not metrics.abstains("We don't have a fee for that [shipping#2].")  # cites: answered
     assert not metrics.abstains("Yes, we deliver there in 5 to 10 days.")
+
+
+def test_macro_f1():
+    assert metrics.macro_f1([("a", "a"), ("b", "b")]) == 1.0
+    assert metrics.macro_f1([("a", "b"), ("b", "a")]) == 0.0
+    assert metrics.macro_f1([("a", "a"), ("a", None), ("b", "b")]) == round((2 / 3 + 1) / 2, 4)
+
+
+def test_triage_suite_scores_an_oracle_perfectly(tmp_path, monkeypatch):
+    import asyncio
+    from pathlib import Path
+
+    from app.agent.triage import Triage
+    from app.providers import AssistantTurn, Structured
+
+    data = Path(__file__).resolve().parent.parent / "evals/datasets/triage_test.jsonl"
+    cases = {c["message"]: c for c in (json.loads(x) for x in data.read_text().splitlines())}
+    R, run = _run(tmp_path, monkeypatch)
+
+    class Oracle:
+        name = model = "oracle"
+
+        async def structured(self, system, user, schema, effort="low", max_tokens=4000):
+            c = cases[user]
+            labels = {k: c[k] for k in ("intent", "priority", "sentiment", "needs_human")}
+            turn = AssistantTurn([], "end_turn", self.model, latency_s=0.01)
+            return Structured(Triage(**labels, summary="x"), turn)
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr("app.providers.make_provider", lambda role="main": Oracle())
+    monkeypatch.setattr(R, "load", lambda name, smoke, limit: list(cases.values()))
+    out = asyncio.run(R.run_triage(run, False, None, 1))
+    assert out["intent_accuracy"]["mean"] == 1.0
+    assert out["intent_macro_f1"] == 1.0
+    assert out["needs_human_recall"]["mean"] == 1.0
+    assert out["valid_output"]["mean"] == 1.0

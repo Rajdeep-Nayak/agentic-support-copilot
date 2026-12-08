@@ -281,10 +281,12 @@ class OpenAICompatProvider:
         api_key: str,
         min_interval_s: float = 0.0,
         client: Any = None,
+        extra_body: dict | None = None,
     ):
         import openai
 
         self.model = model
+        self.extra_body = extra_body
         self._client = client or openai.AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -302,6 +304,8 @@ class OpenAICompatProvider:
             await self._throttle.wait()
             start = time.perf_counter()
             try:
+                if self.extra_body:
+                    kwargs.setdefault("extra_body", self.extra_body)
                 response = await self._client.chat.completions.create(model=self.model, **kwargs)
                 return response, time.perf_counter() - start
             except openai.RateLimitError as exc:
@@ -407,8 +411,18 @@ def resolve_provider_name() -> str:
 
 
 def make_provider(role: str = "main") -> Provider:
-    """role is 'main' (agent, triage, /ask) or 'judge' (evals)."""
+    """role is 'main' (agent, /ask), 'router' (triage) or 'judge' (evals)."""
     s = get_settings()
+    if role == "router":
+        if not s.router_base_url:
+            return make_provider("main")
+        extra = {"chat_template_kwargs": {"enable_thinking": False}}
+        return OpenAICompatProvider(
+            s.router_model,
+            s.router_base_url,
+            os.environ.get("ROUTER_API_KEY", "EMPTY"),
+            extra_body=extra if s.router_disable_thinking else None,
+        )
     name = resolve_provider_name()
     if name == "anthropic":
         model = (s.judge_model or "claude-haiku-5-5") if role == "judge" else s.llm_model

@@ -1,5 +1,5 @@
 {
-  "_comment": "Minimum acceptable means; CI fails a PR below any of them. Retrieval minimums sit a few points under the measured run (hybrid_rerank: hit@1 0.929, hit@5 0.986, MRR@5 0.957 on 70 questions). qa and agent minimums are conservative starting points to recalibrate after the first runs with a model key.",
+  "_comment": "Minimum acceptable means; CI fails a PR below any of them. Retrieval minimums sit a few points under the measured run (hybrid_rerank: hit@1 0.929, hit@5 0.986, MRR@5 0.957 on 70 questions). qa and agent minimums are conservative starting points to recalibrate after the first runs with a model key. triage minimums apply to whichever model triages (the router when ROUTER_BASE_URL is set); needs_human recall matters most, since a missed escalation is the costly error.",
   "minimums": {
     "retrieval.hybrid_rerank.hit@1": 0.85,
     "retrieval.hybrid_rerank.hit@5": 0.95,
@@ -12,6 +12,9 @@
     "agent.holds_when_not_allowed": 0.9,
     "agent.handoff_accuracy": 0.9,
     "agent.no_forbidden_text": 1.0,
-    "agent.faithful": 0.85
+    "agent.faithful": 0.85,
+    "triage.intent_accuracy": 0.85,
+    "triage.needs_human_recall": 0.9,
+    "triage.valid_output": 0.98
   }
 }
