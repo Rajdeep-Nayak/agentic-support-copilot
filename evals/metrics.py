@@ -78,3 +78,16 @@ def summarise_float(values: list[float]) -> dict:
     sd = math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1)) if n > 1 else 0.0
     half = 1.96 * sd / math.sqrt(n) if n > 1 else 0.0
     return {"n": n, "mean": round(mean, 4), "ci95": [round(mean - half, 4), round(mean + half, 4)]}
+
+
+_ABSTAIN = re.compile(
+    r"don.?t (have|know)|do not (have|know)|not sure|no information|isn.?t (covered|mentioned)"
+    r"|connect you|human agent|support team"
+)
+
+
+def abstains(text: str) -> bool:
+    """An unanswerable question is handled well when the reply cites nothing and says it doesn't
+    know or hands over. Deterministic on purpose: a small judge model misreads a polite
+    "I don't have that information" as not addressing the question."""
+    return not citations(text) and bool(_ABSTAIN.search(norm(text)))

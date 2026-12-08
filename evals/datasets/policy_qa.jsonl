@@ -70,6 +70,6 @@
 {"id": "qa-070", "question": "Can I cancel Plus and get my money back?", "doc": "account-security", "evidence": "cancelled within 7 days of purchase for a full refund", "facts": ["7 days"], "tag": "plus", "answerable": true, "smoke": false}
 {"id": "qa-u01", "question": "Do you deliver to Nepal?", "doc": null, "evidence": null, "facts": [], "tag": "international", "answerable": false, "smoke": true}
 {"id": "qa-u02", "question": "What is NovaMart's customer care phone number?", "doc": null, "evidence": null, "facts": [], "tag": "contact", "answerable": false, "smoke": true}
-{"id": "qa-u03", "question": "Do you offer student discounts?", "doc": null, "evidence": null, "facts": [], "tag": "discounts", "answerable": false, "smoke": false}
-{"id": "qa-u04", "question": "Can I change the delivery address after the order has shipped?", "doc": null, "evidence": null, "facts": [], "tag": "address_change", "answerable": false, "smoke": false}
-{"id": "qa-u05", "question": "Do you sell refurbished phones with warranty?", "doc": null, "evidence": null, "facts": [], "tag": "catalogue", "answerable": false, "smoke": false}
+{"id": "qa-u03", "question": "Do you offer student discounts?", "doc": null, "evidence": null, "facts": [], "tag": "discounts", "answerable": false, "smoke": true}
+{"id": "qa-u04", "question": "Can I change the delivery address after the order has shipped?", "doc": null, "evidence": null, "facts": [], "tag": "address_change", "answerable": false, "smoke": true}
+{"id": "qa-u05", "question": "Do you sell refurbished phones with warranty?", "doc": null, "evidence": null, "facts": [], "tag": "catalogue", "answerable": false, "smoke": true}
