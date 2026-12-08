@@ -32,5 +32,26 @@ services:
       db: {condition: service_healthy}
       mcp: {condition: service_started}
 
+  # Fine-tuned triage router (see router/README.md). Needs an NVIDIA GPU:
+  #   ROUTER_MODEL_ID=you/novamart-router docker compose --profile router up
+  # and set ROUTER_BASE_URL=http://router:8000/v1 in .env so the api uses it.
+  router:
+    image: vllm/vllm-openai:v0.34.0
+    profiles: [router]
+    command: >-
+      --model ${ROUTER_MODEL_ID:-you/novamart-router}
+      --served-model-name novamart-router
+      --max-model-len 2048
+      --gpu-memory-utilization 0.5
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes: [hfcache:/root/.cache/huggingface]
+    ports: ["8002:8000"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+
 volumes:
   pgdata:
+  hfcache:

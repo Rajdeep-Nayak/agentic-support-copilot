@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     mcp_url: str = "http://localhost:8001/mcp"
     supervisor_key: str = ""  # required to approve actions; empty disables approvals
 
+    # Router: a small fine-tuned model behind any OpenAI-compatible server (vLLM in this repo)
+    # that does triage instead of the main LLM. Blank router_base_url: the main LLM triages.
+    router_base_url: str = ""  # e.g. http://localhost:8002/v1
+    router_model: str = "novamart-router"
+    router_disable_thinking: bool = True  # Qwen3 chat template: match how the router was trained
+
 
 @lru_cache
 def get_settings() -> Settings:

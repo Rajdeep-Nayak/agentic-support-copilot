@@ -3,6 +3,8 @@
     python -m evals.run retrieval            # no API key needed
     python -m evals.run qa --smoke           # /ask path, graded by facts, citations and a judge
     python -m evals.run agent --smoke        # /chat path, graded by actions, handoff and a judge
+    python -m evals.run triage               # triage labels on hand-written messages; uses the
+                                             # fine-tuned router when ROUTER_BASE_URL is set
     python -m evals.run all --reps 3
 
 Every run writes evals/results/<run_id>/ with results.jsonl (one row per case and rep, with the
@@ -265,6 +267,99 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
     }
 
 
+# --- Triage: the router (or the main model when no router is configured) ---------------------
+
+
+async def run_triage(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
+    from app.agent.triage import TRIAGE_PROMPT, Triage
+    from app.providers import make_provider
+
+    cases = load("triage_test.jsonl", False, limit)  # 82 short cases: always the full set
+    rec = Recorder()
+    provider = RecordingProvider(make_provider("router"), rec)
+    rows = []
+    try:
+        for rep in range(reps):
+            for case in cases:
+                try:
+                    async with asyncio.timeout(CASE_TIMEOUT_S):
+                        result = await provider.structured(
+                            TRIAGE_PROMPT, case["message"], Triage, effort="low", max_tokens=1000
+                        )
+                    calls = rec.take()
+                except Exception as exc:  # noqa: BLE001
+                    rec.take()
+                    run.error("triage", case["id"], rep, type(exc).__name__, describe(exc))
+                    continue
+                p = result.parsed
+                row = {
+                    "suite": "triage",
+                    "id": case["id"],
+                    "rep": rep,
+                    "message": case["message"],
+                    "expected": {
+                        k: case[k] for k in ("intent", "priority", "sentiment", "needs_human")
+                    },
+                    "predicted": p.model_dump() if p else None,
+                    "raw": result.turn.text if p is None else None,
+                    "valid": p is not None,
+                    "intent_ok": bool(p) and p.intent == case["intent"],
+                    "priority_ok": bool(p) and p.priority == case["priority"],
+                    "priority_near": bool(p)
+                    and abs(PRIORITY.index(p.priority) - PRIORITY.index(case["priority"])) <= 1,
+                    "sentiment_ok": bool(p) and p.sentiment == case["sentiment"],
+                    "human_pred": bool(p) and p.needs_human,
+                    "human_true": case["needs_human"],
+                    "latency_s": round(sum(c.latency_s for c in calls), 3),
+                    **usage_fields(calls),
+                }
+                if p and not row["intent_ok"]:
+                    print(
+                        f"[triage] {case['id']} intent {p.intent} != {case['intent']}: "
+                        f"{case['message'][:120]!r}",
+                        flush=True,
+                    )
+                if p and row["human_pred"] != row["human_true"]:
+                    print(
+                        f"[triage] {case['id']} needs_human {row['human_pred']} != "
+                        f"{row['human_true']}: {case['message'][:120]!r}",
+                        flush=True,
+                    )
+                run.result(row)
+                rows.append(row)
+    finally:
+        await provider.aclose()
+
+    lat = sorted(r["latency_s"] for r in rows)
+    pct = lambda q: round(lat[min(len(lat) - 1, int(q * len(lat)))], 3) if lat else None  # noqa: E731
+    return {
+        "intent_accuracy": metrics.summarise_bool([r["intent_ok"] for r in rows]),
+        "intent_macro_f1": metrics.macro_f1(
+            [(r["expected"]["intent"], (r["predicted"] or {}).get("intent")) for r in rows]
+        ),
+        "needs_human_recall": metrics.summarise_bool(
+            [r["human_pred"] for r in rows if r["human_true"]]
+        ),
+        "needs_human_precision": metrics.summarise_bool(
+            [r["human_true"] for r in rows if r["human_pred"]]
+        ),
+        "priority_accuracy": metrics.summarise_bool([r["priority_ok"] for r in rows]),
+        "priority_within_one": metrics.summarise_bool([r["priority_near"] for r in rows]),
+        "sentiment_accuracy": metrics.summarise_bool([r["sentiment_ok"] for r in rows]),
+        "valid_output": metrics.summarise_bool([r["valid"] for r in rows]),
+        "p50_latency_s": pct(0.5),
+        "p95_latency_s": pct(0.95),
+        "avg_output_tokens": round(sum(r["output_tokens"] for r in rows) / len(rows), 1)
+        if rows
+        else None,
+        **cost_block(rows),
+    }
+
+
+PRIORITY = ["low", "medium", "high", "urgent"]
+LABELS = ("intent", "priority", "sentiment", "needs_human")
+
+
 # --- Agent: the /chat path --------------------------------------------------------------------
 
 
@@ -285,9 +380,12 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
     rec, judge_rec = Recorder(), Recorder()
     provider = RecordingProvider(make_provider("main"), rec)
     judge_provider = RecordingProvider(make_provider("judge"), judge_rec)
+    # The router (when configured) triages; its calls are recorded with the agent's.
+    triage_provider = RecordingProvider(make_provider("router"), rec)
 
     rows = []
     async with AsyncExitStack() as stack:
+        stack.push_async_callback(triage_provider.aclose)
         stack.push_async_callback(provider.aclose)
         stack.push_async_callback(judge_provider.aclose)
         mcp = await stack.enter_async_context(Client(build_server()))
@@ -297,7 +395,7 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                 with db.connect() as conn:  # every case starts from the same seeded state
                     store.init_schema(conn)
                     store.seed(conn)
-                graph = build_graph(gateway, provider, InMemorySaver())
+                graph = build_graph(gateway, provider, InMemorySaver(), triage_provider)
                 thread = f"{case['id']}-r{rep}"
                 requested: list[dict] = []
                 try:
@@ -500,6 +598,8 @@ def run_suite(run: Run, suite: str, args) -> None:
         run.summary["suites"]["retrieval"] = run_retrieval(run, False, args.limit)
     elif suite == "qa":
         run.summary["suites"]["qa"] = asyncio.run(run_qa(run, args.smoke, args.limit, args.reps))
+    elif suite == "triage":
+        run.summary["suites"]["triage"] = asyncio.run(run_triage(run, False, args.limit, args.reps))
     else:
         run.summary["suites"]["agent"] = asyncio.run(
             run_agent(run, args.smoke, args.limit, args.reps)
@@ -510,7 +610,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("suite", choices=["retrieval", "qa", "agent", "all"])
+    parser.add_argument("suite", choices=["retrieval", "qa", "agent", "triage", "all"])
     parser.add_argument(
         "--smoke",
         action="store_true",
@@ -524,7 +624,9 @@ def main() -> int:
 
     run = Run(args.run_id)
     suites = ["retrieval", "qa", "agent"] if args.suite == "all" else [args.suite]
-    needs_key = {"qa", "agent"} & set(suites)
+    needs_key = {"qa", "agent", "triage"} & set(suites)
+    if os.environ.get("ROUTER_BASE_URL"):
+        needs_key.discard("triage")  # the router needs no API key
     keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
     if needs_key and not any(os.environ.get(k) for k in keys):
         print(f"no model API key set ({', '.join(keys)}): skipping {sorted(needs_key)}")
@@ -550,6 +652,9 @@ def main() -> int:
         "provider": resolve_provider_name(),
         "model": make_provider("main").model if set(suites) & {"qa", "agent"} else None,
         "judge_model": make_provider("judge").model if set(suites) & {"qa", "agent"} else None,
+        "triage_model": make_provider("router").model
+        if set(suites) & {"triage", "agent"}
+        else None,
     }
     failures = gate(run.summary) if args.gate else []
     (run.dir / "summary.json").write_text(json.dumps(run.summary, indent=2), "utf-8")

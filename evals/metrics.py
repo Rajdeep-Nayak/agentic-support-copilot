@@ -91,3 +91,17 @@ def abstains(text: str) -> bool:
     know or hands over. Deterministic on purpose: a small judge model misreads a polite
     "I don't have that information" as not addressing the question."""
     return not citations(text) and bool(_ABSTAIN.search(norm(text)))
+
+
+def macro_f1(pairs: list[tuple[str, str | None]]) -> float | None:
+    """Macro-averaged F1 over the expected labels; a missing prediction counts as wrong."""
+    labels = sorted({t for t, _ in pairs})
+    if not labels:
+        return None
+    f1s = []
+    for lab in labels:
+        tp = sum(t == lab and p == lab for t, p in pairs)
+        fp = sum(t != lab and p == lab for t, p in pairs)
+        fn = sum(t == lab and p != lab for t, p in pairs)
+        f1s.append(2 * tp / (2 * tp + fp + fn) if tp else 0.0)
+    return round(sum(f1s) / len(f1s), 4)

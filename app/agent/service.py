@@ -11,7 +11,7 @@ from mcp.client.client import Client
 from app.agent.graph import build_graph
 from app.agent.tools import ToolGateway
 from app.config import get_settings
-from app.providers import get_provider
+from app.providers import get_provider, make_provider
 
 
 class ThreadError(Exception):
@@ -30,7 +30,7 @@ async def open_agent(stack: AsyncExitStack, mcp_target: Any = None, checkpointer
             AsyncPostgresSaver.from_conn_string(s.database_url)
         )
         await checkpointer.setup()
-    return build_graph(gateway, get_provider(), checkpointer)
+    return build_graph(gateway, get_provider(), checkpointer, make_provider("router"))
 
 
 def _text(content: Any) -> str:

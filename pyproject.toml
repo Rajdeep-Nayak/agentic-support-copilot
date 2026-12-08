@@ -23,9 +23,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6"]
+# Fine-tuning the triage router (router/train.py). Serving uses the vllm/vllm-openai image.
+train = ["torch>=2.6", "transformers>=5.0", "trl>=1.19", "peft>=0.22", "datasets>=5.0", "accelerate>=1.16"]
 
 [tool.setuptools.packages.find]
-include = ["app*", "mcp_server*", "evals*"]
+include = ["app*", "mcp_server*", "evals*", "router*"]
 
 [tool.ruff]
 line-length = 100
@@ -37,6 +39,7 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # Eval case tables read best as one case per line.
 "evals/datasets/build_*.py" = ["E501"]
+"router/build_train_data.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

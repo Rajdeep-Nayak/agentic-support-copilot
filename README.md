@@ -12,7 +12,7 @@ full tracing.
 | 1 | Core RAG: chunking, hybrid search (pgvector + Postgres full-text, RRF fusion), cross-encoder rerank, grounded answers with citations | ✅ |
 | 2 | Agent: LangGraph state machine, MCP tool server, human approval for refunds and cancellations, structured triage, Postgres-checkpointed memory | ✅ |
 | 3 | Evals: 75 policy questions + 30 agent tasks, retrieval ablations, action/handoff checks, LLM-as-judge, CI quality gate; pluggable model provider (Claude, or free Groq / Gemini tiers) | ✅ |
-| 4 | ML depth: fine-tuned small model as ticket router, served with vLLM, cost/latency comparison | ⏳ |
+| 4 | ML depth: Qwen3-0.6B LoRA-fine-tuned as the triage router, served with vLLM (JSON-schema constrained), evaluated against the 120B model on a hand-written test set. See [router/](router/README.md) | 🧪 built, first GPU run pending |
 | 5 | Production: OpenTelemetry tracing, Grafana dashboards, guardrails, rate limits, cloud deploy, load test | ⏳ |
 
 ## Architecture

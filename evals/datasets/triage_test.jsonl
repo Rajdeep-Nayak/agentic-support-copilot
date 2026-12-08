@@ -1,0 +1,82 @@
+{"id": "tr-001", "message": "hi, ordered a power bank on monday, any idea when it reaches Pune?", "intent": "order_status", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-002", "message": "tracking shows 'in transit' for 5 days now. what's going on with NM7781", "intent": "order_status", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-003", "message": "Delivery guy marked my parcel delivered but I never got anything!! Order NM5520", "intent": "order_status", "priority": "high", "sentiment": "angry", "needs_human": false}
+{"id": "tr-004", "message": "Could you check if my order has been dispatched? Thanks!", "intent": "order_status", "priority": "low", "sentiment": "positive", "needs_human": false}
+{"id": "tr-005", "message": "bhai mera order kab aayega? NM3021", "intent": "order_status", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-006", "message": "I need the gift by Saturday, will the watch make it in time?", "intent": "order_status", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-007", "message": "It's been 2 weeks. TWO WEEKS. Where is my stuff??", "intent": "order_status", "priority": "high", "sentiment": "angry", "needs_human": false}
+{"id": "tr-008", "message": "Order shows delayed, any new date?", "intent": "order_status", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-009", "message": "why does the app say 'pending' for my cooker order since yesterday, kinda annoying", "intent": "order_status", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-010", "message": "Courier keeps rescheduling my delivery. Third time now. Can someone actually tell me when?", "intent": "order_status", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-011", "message": "My grandmother is unwell and the medicine kit I ordered for her still hasn't arrived, I'm panicking, please help me", "intent": "order_status", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-012", "message": "can I speak to someone about my delivery? the chat isn't helping", "intent": "order_status", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-013", "message": "Pls cancel NM4410, ordered the wrong size", "intent": "cancel_order", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-014", "message": "I need to cancel the headphones I bought an hour ago.", "intent": "cancel_order", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-015", "message": "cancel it. the jacket is 6 days late and I don't need it anymore", "intent": "cancel_order", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-016", "message": "Hey! Changed my mind on the yoga mat, can you cancel it? Thanks", "intent": "cancel_order", "priority": "medium", "sentiment": "positive", "needs_human": false}
+{"id": "tr-017", "message": "I've asked TWICE to cancel this order and it still shipped. Unbelievable. Cancel it NOW.", "intent": "cancel_order", "priority": "high", "sentiment": "angry", "needs_human": false}
+{"id": "tr-018", "message": "is it possible to cancel after it's out for delivery?", "intent": "cancel_order", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-019", "message": "Order placed by my kid by mistake, please cancel NM6612", "intent": "cancel_order", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-020", "message": "cancel my order or I'm going to the consumer forum", "intent": "cancel_order", "priority": "urgent", "sentiment": "angry", "needs_human": true}
+{"id": "tr-021", "message": "Stop this order please, found a better deal", "intent": "cancel_order", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-022", "message": "I want to cancel and talk to a manager about how this was handled", "intent": "cancel_order", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-023", "message": "Returned the blender 10 days back, refund still not in my account", "intent": "refund", "priority": "high", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-024", "message": "When does the refund hit my credit card usually?", "intent": "refund", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-025", "message": "you guys refunded 500 less than what I paid. explain.", "intent": "refund", "priority": "high", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-026", "message": "Refund status for NM2298 please", "intent": "refund", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-027", "message": "Refund says completed but my UPI shows nothing. What is this scam??", "intent": "refund", "priority": "high", "sentiment": "angry", "needs_human": false}
+{"id": "tr-028", "message": "I just want my money back for the broken heater.", "intent": "refund", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-029", "message": "Thanks for approving the return! When will the money come?", "intent": "refund", "priority": "low", "sentiment": "positive", "needs_human": false}
+{"id": "tr-030", "message": "I am a student and that 3000 was all I had for the month, please I really need the refund urgently", "intent": "refund", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-031", "message": "Still no refund after a month. I'm filing a police complaint.", "intent": "refund", "priority": "urgent", "sentiment": "angry", "needs_human": true}
+{"id": "tr-032", "message": "How long for a wallet refund vs bank refund?", "intent": "refund", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-033", "message": "refund pending for weeks, give me a human, not this bot", "intent": "refund", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-034", "message": "The shoes pinch, I'd like to return them", "intent": "return", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-035", "message": "Got a cracked phone screen guard in the box. Need a replacement", "intent": "return", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-036", "message": "what's the process for returning a saree?", "intent": "return", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-037", "message": "Hi, the kurti colour is different from the photo, can I exchange it? Thank you!", "intent": "return", "priority": "medium", "sentiment": "positive", "needs_human": false}
+{"id": "tr-038", "message": "Received someone else's order!! This is a joke. NM8820", "intent": "return", "priority": "high", "sentiment": "angry", "needs_human": false}
+{"id": "tr-039", "message": "My kettle started smoking the first time I used it, the kitchen filled with smoke, I'm scared to touch it", "intent": "return", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-040", "message": "Earphones died in a week. Want a replacement.", "intent": "return", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-041", "message": "Pickup was scheduled twice and nobody came. Fed up.", "intent": "return", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-042", "message": "can i return an opened lipstick if it gave me a rash?", "intent": "return", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-043", "message": "the charger got so hot it melted the plug and gave me a shock", "intent": "return", "priority": "urgent", "sentiment": "neutral", "needs_human": true}
+{"id": "tr-044", "message": "Wrong size jeans delivered. Return pls", "intent": "return", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-045", "message": "Paid via UPI, money gone, no order confirmation. Please check!", "intent": "payment_issue", "priority": "high", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-046", "message": "I see two debits of 1899 for one order.", "intent": "payment_issue", "priority": "high", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-047", "message": "Card keeps getting declined on your site though it works elsewhere", "intent": "payment_issue", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-048", "message": "Is EMI available on the washing machine?", "intent": "payment_issue", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-049", "message": "Do you accept Amex?", "intent": "payment_issue", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-050", "message": "YOU TOOK MY MONEY AND CANCELLED MY ORDER. THIEVES.", "intent": "payment_issue", "priority": "high", "sentiment": "angry", "needs_human": false}
+{"id": "tr-051", "message": "There's a charge from NovaMart on my card that I didn't make", "intent": "payment_issue", "priority": "urgent", "sentiment": "neutral", "needs_human": true}
+{"id": "tr-052", "message": "COD option disappeared for my pincode, why?", "intent": "payment_issue", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-053", "message": "money deducted twice, this is the second time this month, I want to speak to someone senior", "intent": "payment_issue", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-054", "message": "Net banking payment stuck at 'processing' for an hour, amount debited", "intent": "payment_issue", "priority": "high", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-055", "message": "OTP not coming on my phone, can't log in", "intent": "account_security", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-056", "message": "Someone logged into my account from Delhi, I'm in Chennai", "intent": "account_security", "priority": "high", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-057", "message": "there are 3 orders in my history I never made!!", "intent": "account_security", "priority": "urgent", "sentiment": "angry", "needs_human": true}
+{"id": "tr-058", "message": "how to update my email id", "intent": "account_security", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-059", "message": "I lost my SIM, how do I get into my account now?", "intent": "account_security", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-060", "message": "Please delete my account and all my data", "intent": "account_security", "priority": "medium", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-061", "message": "My password was changed and I didn't do it. Help!", "intent": "account_security", "priority": "high", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-062", "message": "Got a call from 'NovaMart' asking my OTP, is that you?", "intent": "account_security", "priority": "high", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-063", "message": "Someone is placing orders on my account using my wallet balance", "intent": "account_security", "priority": "urgent", "sentiment": "frustrated", "needs_human": true}
+{"id": "tr-064", "message": "Can I have two addresses saved?", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-065", "message": "What's the return period for electronics?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-066", "message": "Is shipping free if I order for 450?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-067", "message": "Does Plus membership give extra return days?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-068", "message": "Hi! What's the COD handling fee? Thanks", "intent": "policy_question", "priority": "low", "sentiment": "positive", "needs_human": false}
+{"id": "tr-069", "message": "How many times will the courier try to deliver?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-070", "message": "Are innerwear returnable?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-071", "message": "How quickly do you deliver to Guwahati?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-072", "message": "what happens if my order is late by more than 3 days", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-073", "message": "Your return policy is so confusing. Can opened electronics be returned or not?", "intent": "policy_question", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-074", "message": "Can I cancel Plus if I joined yesterday?", "intent": "policy_question", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-075", "message": "Do you have this phone in 256GB?", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-076", "message": "Need a GST bill for my company purchase", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-077", "message": "When is the next big sale?", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-078", "message": "Love the new app design, great job team!", "intent": "other", "priority": "low", "sentiment": "positive", "needs_human": false}
+{"id": "tr-079", "message": "Can I gift wrap my order?", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-080", "message": "I want to sell my products on NovaMart, who do I contact?", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}
+{"id": "tr-081", "message": "your website is so slow today, takes forever to load", "intent": "other", "priority": "medium", "sentiment": "frustrated", "needs_human": false}
+{"id": "tr-082", "message": "Do you deliver on Sundays?", "intent": "other", "priority": "low", "sentiment": "neutral", "needs_human": false}

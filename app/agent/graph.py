@@ -68,11 +68,18 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
-def build_graph(gateway: ToolGateway, provider: Provider, checkpointer: Any):
+def build_graph(
+    gateway: ToolGateway,
+    provider: Provider,
+    checkpointer: Any,
+    triage_provider: Provider | None = None,
+):
+    """triage_provider: a small fine-tuned router (see router/); defaults to the main model."""
     settings = get_settings()
+    triage_provider = triage_provider or provider
 
     async def triage_node(state: State) -> dict:
-        result = await classify(provider, _last_user_text(state["messages"]))
+        result = await classify(triage_provider, _last_user_text(state["messages"]))
         # Each customer message starts a fresh turn; status and round count are per turn.
         return {"triage": result.model_dump(), "tool_rounds": 0, "status": "running"}
 

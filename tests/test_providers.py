@@ -195,3 +195,46 @@ def test_groq_json_validate_failure_is_retried():
     provider = OpenAICompatProvider("m", "https://x/v1", "k", 0, client=client)
     turn = asyncio.run(provider.complete("sys", [{"role": "user", "content": "hi"}]))
     assert turn.text == "hi" and len(calls) == 2
+
+
+def test_router_falls_back_to_main_and_targets_vllm_when_set(monkeypatch):
+    from app.config import get_settings
+    from app.providers import make_provider
+
+    for k in ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GEMINI_API_KEY", "ROUTER_BASE_URL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "auto")
+    monkeypatch.setenv("GROQ_API_KEY", "q")
+    get_settings.cache_clear()
+    try:
+        assert make_provider("router").model == make_provider("main").model
+        monkeypatch.setenv("ROUTER_BASE_URL", "http://localhost:8002/v1")
+        get_settings.cache_clear()
+        router = make_provider("router")
+        assert router.model == "novamart-router"
+        assert str(router._client.base_url).rstrip("/") == "http://localhost:8002/v1"
+        assert router.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    finally:
+        get_settings.cache_clear()
+
+
+def test_extra_body_is_sent_to_the_server():
+    calls = []
+    ok = SimpleNamespace(
+        model="m",
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop", message=SimpleNamespace(content="{}", tool_calls=None)
+            )
+        ],
+    )
+
+    async def create(**kw):
+        calls.append(kw)
+        return ok
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    p = OpenAICompatProvider("m", "u", "k", 0, client=client, extra_body={"a": 1})
+    asyncio.run(p.complete("s", [{"role": "user", "content": "hi"}]))
+    assert calls[0]["extra_body"] == {"a": 1}
