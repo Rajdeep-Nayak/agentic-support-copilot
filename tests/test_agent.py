@@ -245,3 +245,131 @@ def test_triage_hands_off_to_human():
     assert out["status"] == "handed_off"
     assert out["reply"] == HANDOFF_REPLY
     assert llm.requests == []  # the agent model was never called
+
+
+def test_supervisor_can_approve_a_smaller_refund():
+    async def scenario():
+        calls = []
+        async with AsyncExitStack() as stack:
+            graph, llm = await make_graph(
+                stack,
+                [
+                    [
+                        tool_use(
+                            "r1", "issue_refund", order_id="NM1001", amount_inr=1299, reason="x"
+                        )
+                    ],
+                    [text("A partial refund of ₹1000 has been issued.")],
+                ],
+                calls,
+            )
+            await service.chat(graph, "C001", "refund please", "th1")
+            done = await service.decide(
+                graph, "th1", {"r1": {"approved": True, "args": {"amount_inr": 1000}}}
+            )
+        return done, calls, llm
+
+    done, calls, llm = run(scenario())
+    assert calls == [("issue_refund", "C001", "NM1001", 1000.0)]
+    action = done["actions"][0]
+    assert action["args"]["amount_inr"] == 1000 and action["requested_args"]["amount_inr"] == 1299
+    told = llm.requests[1]["messages"][-1]["content"][0]["content"]
+    assert "approved this with changes" in told and "1000" in told
+
+
+def test_supervisor_cannot_change_the_order_or_edit_a_decline():
+    async def scenario():
+        async with AsyncExitStack() as stack:
+            graph, _ = await make_graph(
+                stack,
+                [[tool_use("r1", "issue_refund", order_id="NM1001", amount_inr=10, reason="x")]],
+                [],
+            )
+            await service.chat(graph, "C001", "refund", "th1")
+            codes = []
+            for decision in (
+                {"approved": True, "args": {"order_id": "NM9999"}},
+                {"approved": False, "args": {"amount_inr": 5}},
+                {"approved": True, "args": {"amount_inr": -5}},
+            ):
+                with pytest.raises(service.ThreadError) as err:
+                    await service.decide(graph, "th1", {"r1": decision})
+                codes.append(err.value.status_code)
+            return codes
+
+    assert run(scenario()) == [422, 422, 422]
+
+
+def test_concurrent_turns_on_one_thread_are_refused():
+    async def scenario():
+        async with AsyncExitStack() as stack:
+            graph, _ = await make_graph(stack, [[text("hi")]], [])
+            async with service.coordination.locks.hold("th1"):  # a turn already in flight
+                with pytest.raises(service.ThreadError) as err:
+                    await service.chat(graph, "C001", "hello", "th1")
+            return err.value.status_code
+
+    assert run(scenario()) == 409
+
+
+def test_pending_approval_is_listed_then_cleared():
+    async def scenario():
+        service.coordination = service.Coordination()
+        async with AsyncExitStack() as stack:
+            graph, _ = await make_graph(
+                stack,
+                [
+                    [tool_use("r1", "issue_refund", order_id="NM1001", amount_inr=10, reason="x")],
+                    [text("Done.")],
+                ],
+                [],
+            )
+            await service.chat(graph, "sbx1:C001", "refund", "th1")
+            reg = service.coordination.registry
+            mine = await reg.awaiting("sbx1", scoped=True)
+            theirs = await reg.awaiting("sbx2", scoped=True)
+            await service.decide(graph, "th1", {"r1": {"approved": True}})
+            after = await reg.awaiting(None, scoped=False)
+            return mine, theirs, after
+
+    mine, theirs, after = run(scenario())
+    assert [r["thread_id"] for r in mine] == ["th1"] and mine[0]["preview"] == "refund"
+    assert theirs == [] and after == []
+
+
+def test_secrets_are_redacted_before_the_model_sees_them():
+    async def scenario():
+        async with AsyncExitStack() as stack:
+            graph, llm = await make_graph(stack, [[text("Please never share OTPs.")]], [])
+            events = await service.chat_events(
+                graph, "C001", "my OTP is 482913, card 4111 1111 1111 1111", "th1"
+            )
+            names = [name async for name, _ in events]
+        return names, llm
+
+    names, llm = run(scenario())
+    seen = llm.requests[0]["messages"][0]["content"]
+    assert "482913" not in seen and "4111" not in seen
+    assert names[:3] == ["thread", "guardrail", "triage"] and names[-1] == "done"
+
+
+def test_triage_sees_earlier_turns():
+    async def scenario():
+        async with AsyncExitStack() as stack:
+            graph, llm = await make_graph(stack, [[text("Shall I refund it?")], [text("ok")]], [])
+            seen = []
+            original = llm.structured
+
+            async def spy(system, user, schema, **kw):
+                seen.append(user)
+                return await original(system, user, schema, **kw)
+
+            llm.structured = spy
+            await service.chat(graph, "C001", "My earbuds broke", "th1")
+            await service.chat(graph, "C001", "yes go ahead", "th1")
+        return seen
+
+    first, second = run(scenario())
+    assert first == "My earbuds broke"
+    assert "customer: My earbuds broke" in second and "agent: Shall I refund it?" in second
+    assert second.endswith("Latest customer message:\nyes go ahead")

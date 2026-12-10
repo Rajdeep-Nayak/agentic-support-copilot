@@ -17,11 +17,13 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from app import guardrails, telemetry
 from app.agent.tools import ToolGateway
 from app.agent.triage import triage as classify
 from app.citations import normalise as normalise_citations
 from app.config import get_settings
 from app.providers import Provider
+from app.telemetry import span
 
 SYSTEM_PROMPT = """You are NovaMart's customer support agent. NovaMart is an Indian online store.
 Today is {today}. You are talking to a signed-in customer; tools act on their account only.
@@ -68,18 +70,55 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
+def _earlier_turns(messages: list[dict], n: int) -> list[tuple[str, str]]:
+    """The n conversational messages before the latest customer message, as (role, text):
+    customer messages and the agent's replies, without tool traffic."""
+    turns: list[tuple[str, str]] = []
+    for m in messages:
+        if m["role"] == "user" and isinstance(m["content"], str):
+            turns.append(("customer", m["content"]))
+        elif m["role"] == "assistant":
+            text = "".join(
+                b.get("text", "") for b in m["content"] if b.get("type") == "text"
+            ).strip()
+            if text:
+                turns.append(("agent", text))
+    if turns and turns[-1][0] == "customer":
+        turns.pop()  # the latest message is classified on its own line
+    return turns[-n:] if n > 0 else []
+
+
+def _describe_edits(requested: dict, final: dict) -> str:
+    return ", ".join(
+        f"{k} {requested.get(k)!r} -> {v!r}" for k, v in final.items() if requested.get(k) != v
+    )
+
+
 def build_graph(
     gateway: ToolGateway,
     provider: Provider,
     checkpointer: Any,
     triage_provider: Provider | None = None,
 ):
-    """triage_provider: a small fine-tuned router (see router/); defaults to the main model."""
+    """triage_provider: a small fine-tuned router (see router/); defaults to the main model.
+
+    The main model triages with the last few turns as context, so "yes, do it" or "third time
+    I'm asking!!" are read correctly. The router was trained on single messages, so it gets
+    only the latest one (no train/serve skew)."""
     settings = get_settings()
+    use_context = triage_provider is None or not settings.router_base_url
     triage_provider = triage_provider or provider
 
     async def triage_node(state: State) -> dict:
-        result = await classify(triage_provider, _last_user_text(state["messages"]))
+        history = (
+            _earlier_turns(state["messages"], settings.triage_context_turns) if use_context else []
+        )
+        with span("triage", context_turns=len(history)) as rec:
+            result = await classify(triage_provider, _last_user_text(state["messages"]), history)
+            rec.update(
+                intent=result.intent, needs_human=result.needs_human, priority=result.priority
+            )
+        telemetry.TRIAGE.labels(result.intent, str(result.needs_human).lower()).inc()
         # Each customer message starts a fresh turn; status and round count are per turn.
         return {"triage": result.model_dump(), "tool_rounds": 0, "status": "running"}
 
@@ -92,15 +131,19 @@ def build_graph(
         }
 
     async def agent_node(state: State) -> dict:
-        turn = await provider.complete(
-            system=SYSTEM_PROMPT.format(today=date.today().isoformat()),
-            messages=state["messages"],
-            tools=gateway.tool_defs,
-            effort=settings.agent_effort,
-        )
+        with span("agent.step", round=state.get("tool_rounds", 0)):
+            turn = await provider.complete(
+                system=SYSTEM_PROMPT.format(today=date.today().isoformat()),
+                messages=state["messages"],
+                tools=gateway.tool_defs,
+                effort=settings.agent_effort,
+            )
         for block in turn.content:
             if block.get("type") == "text":
-                block["text"] = normalise_citations(block["text"])
+                checked = guardrails.check_output(normalise_citations(block["text"]))
+                for kind in checked.redacted:
+                    telemetry.GUARDRAIL.labels(f"output_{kind}").inc()
+                block["text"] = checked.text
         update: dict = {"messages": [{"role": "assistant", "content": turn.content}]}
         if turn.stop_reason == "refusal":
             update["messages"][0]["content"].append({"type": "text", "text": HANDOFF_REPLY})
@@ -130,14 +173,27 @@ def build_graph(
         results, actions = [], []
         for call in calls:
             decision = decisions.get(call["id"], {})
+            args = call["input"]
+            edits = ""
             if gateway.is_destructive(call["name"]) and not decision.get("approved"):
                 note = decision.get("note") or "no reason given"
                 content, is_error = f"Declined by a NovaMart supervisor: {note}", True
                 outcome = "declined"
             else:
-                res = await gateway.call(call["name"], call["input"], state["customer_id"])
+                if decision.get("args"):  # the supervisor approved with changes
+                    args = {**args, **decision["args"]}
+                    edits = _describe_edits(call["input"], args)
+                with span(f"tool.{call['name']}", tool=call["name"]) as rec:
+                    res = await gateway.call(call["name"], args, state["customer_id"])
+                    rec["is_error"] = res.is_error
                 content, is_error = res.content, res.is_error
+                if edits:
+                    content = (
+                        f"A NovaMart supervisor approved this with changes ({edits})."
+                        f" Result: {content}"
+                    )
                 outcome = "error" if is_error else "ok"
+            telemetry.TOOL_CALLS.labels(call["name"], outcome).inc()
             results.append(
                 {
                     "type": "tool_result",
@@ -146,14 +202,17 @@ def build_graph(
                     "is_error": is_error,
                 }
             )
-            actions.append(
-                {
-                    "tool": call["name"],
-                    "args": call["input"],
-                    "outcome": outcome,
-                    "approved_by_human": bool(decision.get("approved")) or None,
-                }
-            )
+            action = {
+                "tool": call["name"],
+                "args": args,
+                "outcome": outcome,
+                "approved_by_human": bool(decision.get("approved")) or None,
+            }
+            if edits:
+                action["requested_args"] = call["input"]
+            if gateway.is_destructive(call["name"]) and decision.get("note"):
+                action["note"] = decision["note"]
+            actions.append(action)
         # All results go back in one user message, which keeps parallel tool use working.
         return {"messages": [{"role": "user", "content": results}], "actions": actions}
 

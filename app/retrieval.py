@@ -7,6 +7,7 @@ import psycopg
 
 from app import embeddings
 from app.config import get_settings
+from app.telemetry import RETRIEVAL_SECONDS, span
 
 
 @dataclass
@@ -60,6 +61,13 @@ def _sparse(conn: psycopg.Connection, query: str, n: int) -> list[Hit]:
 
 
 def search(conn: psycopg.Connection, query: str, top_k: int | None = None) -> list[Hit]:
+    with RETRIEVAL_SECONDS.time(), span("retrieval.search") as rec:
+        hits = _search(conn, query, top_k)
+        rec["hits"] = ",".join(h.citation for h in hits)
+        return hits
+
+
+def _search(conn: psycopg.Connection, query: str, top_k: int | None) -> list[Hit]:
     s = get_settings()
     top_k = top_k or s.top_k
     dense, sparse = _dense(conn, query, s.candidates_k), _sparse(conn, query, s.candidates_k)

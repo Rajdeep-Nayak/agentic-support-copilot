@@ -45,8 +45,26 @@ class Triage(BaseModel):
     summary: str = Field(description="One sentence summary of what the customer wants.")
 
 
-async def triage(provider: Provider, message: str) -> Triage:
-    result = await provider.structured(TRIAGE_PROMPT, message, Triage, effort="low")
+CONTEXT_NOTE = """
+
+When earlier turns are given, classify the LATEST customer message, reading it in their light:
+"yes go ahead" after the agent offered a refund is a refund; a customer repeating the same
+request in anger is frustrated or angry even if this message alone looks calm."""
+
+
+def build_input(message: str, history: list[tuple[str, str]] | None = None) -> str:
+    if not history:
+        return message
+    earlier = "\n".join(f"{who}: {text[:600]}" for who, text in history)
+    return f"Earlier in this conversation:\n{earlier}\n\nLatest customer message:\n{message}"
+
+
+async def triage(
+    provider: Provider, message: str, history: list[tuple[str, str]] | None = None
+) -> Triage:
+    """Classify `message`. `history` is earlier (role, text) turns, oldest first."""
+    prompt = TRIAGE_PROMPT + CONTEXT_NOTE if history else TRIAGE_PROMPT
+    result = await provider.structured(prompt, build_input(message, history), Triage, effort="low")
     if result.parsed is None:  # refusal or unparseable: let a person look at it
         return Triage(
             intent="other",
