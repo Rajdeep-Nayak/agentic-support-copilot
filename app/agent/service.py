@@ -13,6 +13,8 @@ from typing import Any
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from mcp.client.client import Client
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from app import guardrails, telemetry
 from app.agent.graph import build_graph
@@ -55,12 +57,22 @@ async def open_agent(stack: AsyncExitStack, mcp_target: Any = None, checkpointer
     mcp_client = await stack.enter_async_context(Client(mcp_target or s.mcp_url))
     gateway = await ToolGateway(mcp_client).load()
     if checkpointer is None:
-        checkpointer = await stack.enter_async_context(
-            AsyncPostgresSaver.from_conn_string(s.database_url)
+        # One pool for checkpoints, locks and the approvals index. A single shared connection
+        # (from_conn_string) would serialise every conversation's checkpoint reads and writes.
+        pool = AsyncConnectionPool(
+            s.database_url,
+            min_size=2,
+            max_size=s.db_pool_size * 2,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+            check=AsyncConnectionPool.check_connection,
+            open=False,
         )
+        await pool.open(wait=True, timeout=30)
+        stack.push_async_callback(pool.close)
+        checkpointer = AsyncPostgresSaver(pool)
         await checkpointer.setup()
-        coordination.locks = PgLocks(s.database_url)
-        coordination.registry = await PgRegistry(s.database_url).setup()
+        coordination.locks = PgLocks(pool)
+        coordination.registry = await PgRegistry(pool).setup()
     main = TracedProvider(make_provider("main"), "agent")
     router = TracedProvider(make_provider("router"), "triage")
     for p in (main, router):

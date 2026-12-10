@@ -79,7 +79,7 @@ def _search(conn: psycopg.Connection, query: str, top_k: int | None) -> list[Hit
         h.score = fused[h.id]
 
     if s.rerank_enabled and candidates:
-        pool = candidates[: max(top_k * 3, 10)]
+        pool = candidates[: max(top_k * 3, s.rerank_pool)]
         for h, score in zip(pool, embeddings.rerank(query, [h.content for h in pool]), strict=True):
             h.score = float(score)
         candidates = sorted(pool, key=lambda h: h.score, reverse=True)

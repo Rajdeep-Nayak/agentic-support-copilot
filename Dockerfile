@@ -1,7 +1,8 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    FASTEMBED_CACHE_PATH=/app/.cache/fastembed
+    FASTEMBED_CACHE_PATH=/app/.cache/fastembed \
+    PORT=7860
 WORKDIR /app
 
 COPY pyproject.toml ./
@@ -12,7 +13,11 @@ COPY data ./data
 # Bake the embedding and reranker models into the image so cold starts don't download them.
 RUN python -c "from app.embeddings import embed_query, rerank; embed_query('warmup'); rerank('a', ['b'])"
 
-RUN useradd --create-home appuser && chown -R appuser /app
+# uid 1000: what Hugging Face Spaces runs containers as.
+RUN useradd --create-home --uid 1000 appuser && chown -R appuser /app
 USER appuser
-EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+EXPOSE 7860
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD python -c "import urllib.request,os; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/health')"
+# One container: prepares the database, starts the MCP server, serves the API and web UI.
+# docker compose runs api and mcp as separate services instead (see docker-compose.yml).
+CMD ["python", "-m", "app.serve"]

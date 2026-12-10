@@ -17,8 +17,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Protocol
 
-import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 
 class Busy(Exception):
@@ -45,19 +45,22 @@ class LocalLocks:
 
 
 class PgLocks:
-    """Session-level advisory lock on a dedicated connection, released when the turn ends
-    (or when the connection drops, so a crashed process never leaves a thread stuck)."""
+    """Session-level advisory lock on a pooled connection held for the turn, released when
+    the turn ends (or when the connection drops, so a crashed process never leaves a thread
+    stuck)."""
 
-    def __init__(self, dsn: str):
-        self._dsn = dsn
+    def __init__(self, pool: AsyncConnectionPool):
+        self._pool = pool
 
     @asynccontextmanager
     async def hold(self, thread_id: str):
-        async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as conn:
+        async with self._pool.connection() as conn:
             cur = await conn.execute(
-                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (f"thread:{thread_id}",)
+                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS got",
+                (f"thread:{thread_id}",),
             )
-            (got,) = await cur.fetchone()
+            row = await cur.fetchone()
+            got = row["got"] if isinstance(row, dict) else row[0]
             if not got:
                 raise Busy(thread_id)
             try:
@@ -117,16 +120,18 @@ CREATE INDEX IF NOT EXISTS agent_threads_status ON agent_threads (status, update
 
 
 class PgRegistry:
-    def __init__(self, dsn: str):
-        self._dsn = dsn
+    def __init__(self, pool: AsyncConnectionPool):
+        self._pool = pool
 
     async def setup(self) -> "PgRegistry":
-        async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as conn:
-            await conn.execute(PG_SCHEMA)
+        async with self._pool.connection() as conn:
+            # One statement per call: prepared statements (prepare_threshold=0) refuse scripts.
+            for statement in filter(str.strip, PG_SCHEMA.split(";")):
+                await conn.execute(statement)
         return self
 
     async def record(self, summary: dict, preview: str | None = None) -> None:
-        async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as conn:
+        async with self._pool.connection() as conn:
             await conn.execute(
                 """
                 INSERT INTO agent_threads
@@ -160,7 +165,7 @@ class PgRegistry:
             params.append(f"{sandbox}:%")
         sql += " ORDER BY updated_at LIMIT %s"
         params.append(limit)
-        async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as conn:
+        async with self._pool.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             await cur.execute(sql, params)
             rows = await cur.fetchall()

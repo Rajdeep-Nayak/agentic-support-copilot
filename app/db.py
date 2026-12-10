@@ -1,10 +1,13 @@
 """Postgres + pgvector access. Plain SQL keeps the retrieval logic visible."""
 
+import atexit
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import lru_cache
 
 import psycopg
 from pgvector.psycopg import register_vector
+from psycopg_pool import ConnectionPool
 
 from app.config import get_settings
 
@@ -28,19 +31,41 @@ def schema_sql(dim: int) -> str:
     """
 
 
+def _configure(conn: psycopg.Connection) -> None:
+    """Runs once per pooled connection: make the vector type known to psycopg."""
+    try:
+        register_vector(conn)
+    except psycopg.ProgrammingError:  # brand-new database: the extension isn't there yet
+        conn.rollback()
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        conn.commit()
+        register_vector(conn)
+    conn.commit()
+
+
+@lru_cache
+def pool() -> ConnectionPool:
+    """One pool per process. Opening a connection per request costs a TCP + TLS + auth round
+    trip (tens of milliseconds to a hosted Postgres) and caps throughput."""
+    s = get_settings()
+    p = ConnectionPool(
+        s.database_url,
+        min_size=1,
+        max_size=s.db_pool_size,
+        configure=_configure,
+        check=ConnectionPool.check_connection,  # survive a serverless Postgres dropping idle links
+        open=False,
+    )
+    p.open(wait=True, timeout=30)
+    atexit.register(p.close)
+    return p
+
+
 @contextmanager
 def connect() -> Iterator[psycopg.Connection]:
-    conn = psycopg.connect(get_settings().database_url, autocommit=False)
-    try:
-        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        register_vector(conn)
+    """A pooled connection in a transaction: committed on success, rolled back on error."""
+    with pool().connection() as conn:
         yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def init_schema(conn: psycopg.Connection) -> None:

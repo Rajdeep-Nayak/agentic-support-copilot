@@ -44,11 +44,22 @@ def _window(text: str, size: int, overlap: int) -> list[str]:
     return [p for p in pieces if p]
 
 
+def _title(markdown: str) -> str:
+    for line in markdown.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return ""
+
+
 def chunk_markdown(doc_id: str, markdown: str, size: int = 800, overlap: int = 120) -> list[Chunk]:
+    """Each chunk starts with "<doc title> > <section>", so a chunk read alone still says what
+    it applies to: "Sale Events and Coupons > Returns on sale items" is about sale purchases,
+    not returns in general. That matters once several docs cover overlapping topics."""
+    title = _title(markdown)
     chunks: list[Chunk] = []
     for heading, body in _sections(markdown):
+        context = " > ".join(x for x in (title, heading if heading != title else "") if x)
         for piece in _window(body, size, overlap):
-            # Prefix the heading so each chunk carries its own context for retrieval.
-            text = f"{heading}\n{piece}" if heading else piece
+            text = f"{context}\n{piece}" if context else piece
             chunks.append(Chunk(doc_id, len(chunks), heading, text))
     return chunks

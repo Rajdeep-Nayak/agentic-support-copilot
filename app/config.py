@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql://copilot:copilot@localhost:5432/copilot"
+    db_pool_size: int = 10  # connections per process, per pool (sync and async)
 
     # Model provider: "auto" picks anthropic when ANTHROPIC_API_KEY is set, else openai_compat
     # when LLM_API_KEY / GEMINI_API_KEY is set. See app/providers.py.
@@ -21,6 +22,7 @@ class Settings(BaseSettings):
     embed_dim: int = 384
     rerank_enabled: bool = True
     rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    rerank_pool: int = 15  # fused candidates the cross-encoder rescores
     chunk_size: int = 800  # characters
     chunk_overlap: int = 120
     top_k: int = 5

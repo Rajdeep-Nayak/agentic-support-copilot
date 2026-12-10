@@ -23,14 +23,46 @@ services:
 
   api:
     build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     env_file: .env
     environment:
       DATABASE_URL: postgresql://copilot:copilot@db:5432/copilot
       MCP_URL: http://mcp:8001/mcp
+      # Point at Jaeger when running the observability profile (see below).
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     ports: ["8000:8000"]
     depends_on:
       db: {condition: service_healthy}
       mcp: {condition: service_started}
+
+  # Observability: Prometheus scrapes /metrics, Grafana shows the dashboard, Jaeger shows traces.
+  #   OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observability up -d
+  #   Grafana http://localhost:3000 (anonymous viewer) · Jaeger http://localhost:16686
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: [observability]
+    volumes: ["./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: [observability]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/support-copilot.json
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.65.0
+    profiles: [observability]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686", "4318:4318"]
 
   # Fine-tuned triage router (see router/README.md). Needs an NVIDIA GPU:
   #   ROUTER_MODEL_ID=you/novamart-router docker compose --profile router up

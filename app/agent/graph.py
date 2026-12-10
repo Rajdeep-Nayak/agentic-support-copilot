@@ -10,6 +10,7 @@ The graph is the agent loop. Owning it, instead of using an SDK tool runner, is 
 conversation pause mid-turn for a supervisor's approval, survive a restart (state is
 checkpointed in Postgres after every node), and resume hours later from another request."""
 
+import asyncio
 import operator
 from datetime import date
 from typing import Annotated, Any, TypedDict
@@ -170,8 +171,7 @@ def build_graph(
                 }
             )
 
-        results, actions = [], []
-        for call in calls:
+        async def run_one(call: dict) -> tuple[dict, dict]:
             decision = decisions.get(call["id"], {})
             args = call["input"]
             edits = ""
@@ -194,14 +194,12 @@ def build_graph(
                     )
                 outcome = "error" if is_error else "ok"
             telemetry.TOOL_CALLS.labels(call["name"], outcome).inc()
-            results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": call["id"],
-                    "content": content,
-                    "is_error": is_error,
-                }
-            )
+            result = {
+                "type": "tool_result",
+                "tool_use_id": call["id"],
+                "content": content,
+                "is_error": is_error,
+            }
             action = {
                 "tool": call["name"],
                 "args": args,
@@ -212,7 +210,13 @@ def build_graph(
                 action["requested_args"] = call["input"]
             if gateway.is_destructive(call["name"]) and decision.get("note"):
                 action["note"] = decision["note"]
-            actions.append(action)
+            return result, action
+
+        # Independent calls from one model turn (say, a policy search and an order lookup) run
+        # concurrently; results keep the order the model asked in.
+        done = await asyncio.gather(*(run_one(c) for c in calls))
+        results = [r for r, _ in done]
+        actions = [a for _, a in done]
         # All results go back in one user message, which keeps parallel tool use working.
         return {"messages": [{"role": "user", "content": results}], "actions": actions}
 

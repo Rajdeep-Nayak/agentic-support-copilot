@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "support-copilot"
-version = "0.2.0"
+version = "0.5.0"
 description = "Agentic customer support copilot: RAG + tools + evals + observability"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "pydantic-settings>=2.4",
-  "psycopg[binary]>=3.2",
+  "psycopg[binary,pool]>=3.2",
   "pgvector>=0.3",
   "fastembed>=0.4",
   "anthropic>=1.0",

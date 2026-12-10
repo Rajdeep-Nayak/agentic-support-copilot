@@ -1,0 +1,53 @@
+{
+  "users": 1,
+  "wall_s": 15.7,
+  "requests": 66,
+  "errors": 0,
+  "error_rate": 0.0,
+  "throughput_rps": 4.2,
+  "steps": {
+    "approvals": {
+      "n": 13,
+      "p50_ms": 4.5,
+      "p95_ms": 5.1,
+      "p99_ms": 5.1,
+      "mean_ms": 4.3
+    },
+    "approve_turn": {
+      "n": 13,
+      "p50_ms": 136.8,
+      "p95_ms": 155.9,
+      "p99_ms": 155.9,
+      "mean_ms": 138.6
+    },
+    "ask": {
+      "n": 13,
+      "p50_ms": 400.3,
+      "p95_ms": 551.0,
+      "p99_ms": 551.0,
+      "mean_ms": 386.3
+    },
+    "chat_turn": {
+      "n": 13,
+      "p50_ms": 489.2,
+      "p95_ms": 1689.2,
+      "p99_ms": 1689.2,
+      "mean_ms": 628.1
+    },
+    "orders": {
+      "n": 13,
+      "p50_ms": 5.8,
+      "p95_ms": 9.8,
+      "p99_ms": 9.8,
+      "mean_ms": 6.3
+    },
+    "session": {
+      "n": 1,
+      "p50_ms": 581.4,
+      "p95_ms": 581.4,
+      "p99_ms": 581.4,
+      "mean_ms": 581.4
+    }
+  },
+  "error_samples": {}
+}
