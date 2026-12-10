@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import secrets
@@ -30,13 +31,40 @@ WEB_DIR = Path(__file__).parent / "web"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     telemetry.setup_tracing()
-    async with AsyncExitStack() as stack:
-        try:
-            app.state.graph = await service.open_agent(stack)
-        except Exception:  # keep /ask and health checks up even if the tool server is down
-            log.exception("agent unavailable: could not connect to MCP server or checkpointer")
-            app.state.graph = None
+    app.state.graph = None
+    stop = asyncio.Event()
+    task = asyncio.create_task(_keep_agent(app, stop))
+    try:
         yield
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=10)
+
+
+async def _keep_agent(app: FastAPI, stop: asyncio.Event) -> None:
+    """Connect the agent (MCP server, checkpointer) in the background, retrying with backoff,
+    so /ask and health checks serve at once and the agent comes up whenever the tool server
+    does: started together, the API is often ready first. The resources are opened and closed
+    in this one task, as the MCP client's task groups require."""
+    delay = 1.0
+    while not stop.is_set():
+        try:
+            async with AsyncExitStack() as stack:
+                app.state.graph = await service.open_agent(stack)
+                log.info("agent ready")
+                await stop.wait()
+                app.state.graph = None
+                return
+        except Exception as exc:  # noqa: BLE001
+            app.state.graph = None
+            log.warning(
+                "agent not ready (%s: %s); retrying in %.0fs", type(exc).__name__, exc, delay
+            )
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay)
+        except TimeoutError:
+            pass
+        delay = min(delay * 2, 30)
 
 
 app = FastAPI(title="Support Copilot", version="0.5.0", lifespan=lifespan)

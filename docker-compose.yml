@@ -17,7 +17,13 @@ services:
     command: python -m mcp_server.novamart_ops
     environment:
       DATABASE_URL: postgresql://copilot:copilot@db:5432/copilot
+      MCP_ALLOWED_HOSTS: "mcp:*"  # the api container calls it by service name
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     ports: ["8001:8001"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8001), 2)"]
+      interval: 3s
+      retries: 40
     depends_on:
       db: {condition: service_healthy}
 
@@ -33,7 +39,7 @@ services:
     ports: ["8000:8000"]
     depends_on:
       db: {condition: service_healthy}
-      mcp: {condition: service_started}
+      mcp: {condition: service_healthy}
 
   # Observability: Prometheus scrapes /metrics, Grafana shows the dashboard, Jaeger shows traces.
   #   OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observability up -d
