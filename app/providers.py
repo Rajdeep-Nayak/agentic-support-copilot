@@ -424,6 +424,10 @@ def make_provider(role: str = "main") -> Provider:
             extra_body=extra if s.router_disable_thinking else None,
         )
     name = resolve_provider_name()
+    if name == "offline":  # rule-based stand-in for UI work and load tests (app/offline.py)
+        from app.offline import OfflineProvider
+
+        return OfflineProvider()
     if name == "anthropic":
         model = (s.judge_model or "claude-haiku-5-5") if role == "judge" else s.llm_model
         return AnthropicProvider(model)

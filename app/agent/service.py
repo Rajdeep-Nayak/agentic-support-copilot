@@ -2,6 +2,7 @@
 resources (MCP connection, checkpointer, thread locks and registry)."""
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
@@ -89,6 +90,24 @@ async def _summarise(graph: Any, thread_id: str) -> dict:
     }
 
 
+def _sources(content: str) -> dict:
+    """Policy excerpts in a search_policies result, so the UI can show what a citation says."""
+    try:
+        data = json.loads(content)
+    except (TypeError, ValueError):
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("result"), list):
+        data = data["result"]  # MCP wraps list results in {"result": [...]}
+    if isinstance(data, list) and data and isinstance(data[0], dict) and "id" in data[0]:
+        return {
+            "sources": [
+                {"id": d["id"], "heading": d.get("heading", ""), "text": d.get("text", "")[:500]}
+                for d in data
+            ]
+        }
+    return {}
+
+
 def _events_from_update(chunk: dict) -> list[tuple[str, dict]]:
     """Map one LangGraph `updates` chunk onto UI events."""
     events: list[tuple[str, dict]] = []
@@ -117,7 +136,7 @@ def _events_from_update(chunk: dict) -> list[tuple[str, dict]]:
                     "tool_results",
                     {
                         "results": [
-                            {**a, "preview": r["content"][:400]}
+                            {**a, "preview": r["content"][:400], **_sources(r["content"])}
                             for a, r in zip(update["actions"], results, strict=True)
                         ]
                     },
