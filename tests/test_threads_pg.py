@@ -47,6 +47,23 @@ def test_advisory_lock_refuses_a_second_holder_and_releases():
     assert run(scenario)
 
 
+def test_advisory_lock_released_by_another_task_and_on_error():
+    """The service takes the lock in the request and releases it in the worker task."""
+
+    async def scenario(pool):
+        locks = PgLocks(pool)
+        held = locks.hold("pg-t3")
+        await held.__aenter__()
+        await asyncio.create_task(held.__aexit__(None, None, None))
+        with pytest.raises(RuntimeError):
+            async with locks.hold("pg-t3"):
+                raise RuntimeError("turn failed")
+        async with locks.hold("pg-t3"):
+            return True
+
+    assert run(scenario)
+
+
 def test_registry_scopes_the_queue_to_a_sandbox():
     async def scenario(pool):
         reg = await PgRegistry(pool).setup()
