@@ -56,7 +56,13 @@ def pool() -> ConnectionPool:
         check=ConnectionPool.check_connection,  # survive a serverless Postgres dropping idle links
         open=False,
     )
-    p.open(wait=True, timeout=30)
+    try:
+        p.open(wait=True, timeout=30)
+    except Exception:
+        # Otherwise its workers keep reconnecting in the background, and lru_cache builds a
+        # fresh pool on the next call: each failed attempt would leak one more noisy pool.
+        p.close()
+        raise
     atexit.register(p.close)
     return p
 

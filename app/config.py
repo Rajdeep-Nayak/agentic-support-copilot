@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     llm_effort: str = "low"  # support answers are short; raise for harder routes after evals
     embed_model: str = "BAAI/bge-small-en-v1.5"
     embed_dim: int = 384
+    embed_batch_size: int = 8  # ONNX Runtime keeps its peak memory: big batches cost ~240 MiB
     rerank_enabled: bool = True
     rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     rerank_pool: int = 15  # fused candidates the cross-encoder rescores
