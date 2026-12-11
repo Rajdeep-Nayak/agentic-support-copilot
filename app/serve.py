@@ -49,6 +49,12 @@ def check_database_config() -> None:
         )
     if "DATABASE_URL" not in os.environ and not os.path.exists(".env"):
         log.warning("DATABASE_URL is not set; using the local default %s", target)
+    if "-pooler." in host:
+        log.warning(
+            "DATABASE_URL uses a -pooler host (PgBouncer). It works, but the direct host is "
+            "recommended: drop '-pooler' from %s",
+            host,
+        )
     log.info("database: %s", target)
 
 

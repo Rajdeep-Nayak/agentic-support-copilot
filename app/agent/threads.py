@@ -45,30 +45,29 @@ class LocalLocks:
 
 
 class PgLocks:
-    """Session-level advisory lock on a pooled connection held for the turn, released when
-    the turn ends (or when the connection drops, so a crashed process never leaves a thread
-    stuck)."""
+    """Transaction-level advisory lock, in a transaction held open on a pooled connection for
+    the turn. Ending the transaction releases it, as does the connection dropping, so a crashed
+    process never leaves a thread stuck.
+
+    Not a session-level lock: behind PgBouncer in transaction mode (Neon's -pooler endpoint)
+    the unlock can run on a different server session than the lock, which leaves the thread
+    locked for good. A transaction stays on one server session, so this works either way."""
 
     def __init__(self, pool: AsyncConnectionPool):
         self._pool = pool
 
     @asynccontextmanager
     async def hold(self, thread_id: str):
-        async with self._pool.connection() as conn:
+        async with self._pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
-                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS got",
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS got",
                 (f"thread:{thread_id}",),
             )
             row = await cur.fetchone()
             got = row["got"] if isinstance(row, dict) else row[0]
             if not got:
                 raise Busy(thread_id)
-            try:
-                yield
-            finally:
-                await conn.execute(
-                    "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (f"thread:{thread_id}",)
-                )
+            yield
 
 
 class ThreadRegistry(Protocol):
