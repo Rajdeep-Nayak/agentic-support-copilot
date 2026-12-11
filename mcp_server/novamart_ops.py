@@ -79,15 +79,10 @@ def build_server() -> MCPServer:
     return server
 
 
-if __name__ == "__main__":
-    import uvicorn
+def http_app():
+    """The streamable-HTTP ASGI app, served at /mcp."""
     from mcp.server.transport_security import TransportSecuritySettings
 
-    from app.telemetry import setup_tracing
-
-    setup_tracing("novamart-ops-mcp")  # no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set
-    port = int(os.environ.get("MCP_PORT", "8001"))
-    host = os.environ.get("MCP_HOST", "0.0.0.0")
     # DNS-rebinding protection stays on: only these Host headers are served. Another container
     # reaching this one by service name (docker compose: "mcp:*") must be listed explicitly.
     extra = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
@@ -96,5 +91,15 @@ if __name__ == "__main__":
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *extra],
         allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
     )
-    app = build_server().streamable_http_app(transport_security=security)
-    uvicorn.run(app, host=host, port=port)
+    return build_server().streamable_http_app(transport_security=security)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    from app.telemetry import setup_tracing
+
+    setup_tracing("novamart-ops-mcp")  # no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set
+    port = int(os.environ.get("MCP_PORT", "8001"))
+    host = os.environ.get("MCP_HOST", "0.0.0.0")
+    uvicorn.run(http_app(), host=host, port=port)

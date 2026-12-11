@@ -22,7 +22,7 @@ def _reranker():
 
 
 def embed_documents(texts: list[str]) -> list[np.ndarray]:
-    return list(_embedder().passage_embed(texts))
+    return list(_embedder().passage_embed(texts, batch_size=get_settings().embed_batch_size))
 
 
 def embed_query(text: str) -> np.ndarray:
