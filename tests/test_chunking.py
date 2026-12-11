@@ -11,10 +11,11 @@ Agents approve up to 5000.
 """
 
 
-def test_splits_on_headings_and_prefixes_heading():
+def test_splits_on_headings_and_prefixes_doc_title_and_section():
     chunks = chunk_markdown("refunds", DOC)
     assert [c.heading for c in chunks] == ["Refund Policy", "Timelines", "Limits"]
-    assert chunks[1].text.startswith("Timelines\n")
+    assert chunks[0].text.startswith("Refund Policy\nIntro")  # title isn't repeated
+    assert chunks[1].text.startswith("Refund Policy > Timelines\n")
     assert [c.chunk_index for c in chunks] == [0, 1, 2]
 
 

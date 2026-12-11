@@ -1,0 +1,34 @@
+name: Deploy
+
+# Deploys main to the Hugging Face Space after CI passes. Set up once:
+#   repository variable HF_SPACE = <hf-user>/support-copilot
+#   repository secret   HF_TOKEN = a Hugging Face token with write access
+# The Space's own secrets (DATABASE_URL, GROQ_API_KEY, SESSION_SECRET) live in its settings.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  space:
+    if: >-
+      vars.HF_SPACE != '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    concurrency: deploy-space
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install huggingface_hub
+      - name: Push to the Space
+        run: python deploy/push_space.py
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}

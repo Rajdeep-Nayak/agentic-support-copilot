@@ -206,3 +206,39 @@ def test_triage_suite_scores_an_oracle_perfectly(tmp_path, monkeypatch):
     assert out["intent_macro_f1"] == 1.0
     assert out["needs_human_recall"]["mean"] == 1.0
     assert out["valid_output"]["mean"] == 1.0
+
+
+def test_kappa_and_calibration_scoring(tmp_path, monkeypatch):
+    from evals import calibrate_judge as cj
+
+    assert cj.kappa([(True, True), (False, False)] * 5) == 1.0
+    assert cj.kappa([(True, False), (False, True)] * 5) < 0
+
+    run = tmp_path / "results" / "r1"
+    run.mkdir(parents=True)
+    rows = [
+        {
+            "suite": "qa",
+            "id": f"q{i}",
+            "rep": 0,
+            "faithful": i % 3 != 0,
+            "question": "q",
+            "evidence": "e",
+            "answer": "a",
+        }
+        for i in range(12)
+    ]
+    (run / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows), "utf-8")
+    monkeypatch.setattr(cj, "ROOT", tmp_path)
+    monkeypatch.setattr(cj, "OUT", tmp_path / "calibration")
+    path = cj.sample("r1", 8)
+    labelled = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+    assert len(labelled) == 8 and all(r["human_faithful"] is None for r in labelled)
+    assert "faithful" not in labelled[0]  # the judge's verdict isn't shown to the labeller
+    truth = {f"r1/qa/{r['id']}/0": r["faithful"] for r in rows}
+    for r in labelled:  # a human who agrees with the judge everywhere
+        r["human_faithful"] = truth[r["key"]]
+    path.write_text("\n".join(json.dumps(r) for r in labelled), "utf-8")
+    report = cj.score(path)
+    assert report["agreement"] == 1.0 and report["kappa"] == 1.0
+    assert report["recall_unfaithful"] == 1.0

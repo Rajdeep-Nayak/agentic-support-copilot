@@ -1,9 +1,13 @@
 """Grounded answer generation for the /ask endpoint."""
 
+from functools import lru_cache
+
 from app.citations import normalise
 from app.config import get_settings
+from app.guardrails import check_output
 from app.providers import AssistantTurn, Provider, get_provider
 from app.retrieval import Hit
+from app.telemetry import TracedProvider
 
 SYSTEM_PROMPT = """You are the customer support assistant for NovaMart, an Indian online store.
 Answer only from the policy excerpts in the user's message. Never invent policies, amounts, or
@@ -27,8 +31,13 @@ def build_user_message(question: str, hits: list[Hit]) -> str:
     return f"<policy_excerpts>\n{excerpts}\n</policy_excerpts>\n\nCustomer question: {question}"
 
 
+@lru_cache
+def _default_provider() -> Provider:
+    return TracedProvider(get_provider(), "answer")
+
+
 async def answer(question: str, hits: list[Hit], provider: Provider | None = None) -> AssistantTurn:
-    provider = provider or get_provider()
+    provider = provider or _default_provider()
     turn = await provider.complete(
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": build_user_message(question, hits)}],
@@ -39,5 +48,5 @@ async def answer(question: str, hits: list[Hit], provider: Provider | None = Non
         turn.content = [{"type": "text", "text": REFUSAL_REPLY}]
     for block in turn.content:
         if block.get("type") == "text":
-            block["text"] = normalise(block["text"])
+            block["text"] = check_output(normalise(block["text"])).text
     return turn

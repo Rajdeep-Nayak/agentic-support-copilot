@@ -81,6 +81,20 @@ def build_server() -> MCPServer:
 
 if __name__ == "__main__":
     import uvicorn
+    from mcp.server.transport_security import TransportSecuritySettings
 
+    from app.telemetry import setup_tracing
+
+    setup_tracing("novamart-ops-mcp")  # no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set
     port = int(os.environ.get("MCP_PORT", "8001"))
-    uvicorn.run(build_server().streamable_http_app(), host="0.0.0.0", port=port)
+    host = os.environ.get("MCP_HOST", "0.0.0.0")
+    # DNS-rebinding protection stays on: only these Host headers are served. Another container
+    # reaching this one by service name (docker compose: "mcp:*") must be listed explicitly.
+    extra = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *extra],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+    )
+    app = build_server().streamable_http_app(transport_security=security)
+    uvicorn.run(app, host=host, port=port)

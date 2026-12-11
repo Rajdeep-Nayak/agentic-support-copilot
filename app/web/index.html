@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support Copilot · agentic customer support with human approval</title>
+  <meta name="description" content="An AI support agent that answers from policy with citations and acts on orders through MCP tools, with a human approving every refund. Hybrid RAG, LangGraph, evals in CI.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M9 11h14M9 16h10M9 21h7' stroke='white' stroke-width='2.5' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true"></div>
+      <div>
+        <h1>Support Copilot</h1>
+        <p class="tagline">An AI support agent for <b>NovaMart</b>, a fictional Indian store. It answers from policy with citations and acts on orders through MCP tools, and a human approves every refund.</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" class="tab active" data-tab="demo">Live demo</button>
+      <button role="tab" class="tab" data-tab="how">How it works</button>
+      <button role="tab" class="tab" data-tab="evals">Evals</button>
+      <a class="tab gh" id="repo-link" href="https://github.com/Rajdeep-Nayak/agentic-support-copilot" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+
+  <!-- Live demo -->
+  <main id="tab-demo" class="panel active">
+    <div class="banner" id="banner" hidden></div>
+    <div class="grid">
+      <section class="col customer">
+        <div class="card">
+          <div class="card-h">
+            <h2>1 · Be a customer</h2>
+            
+          </div>
+          <p class="hint block">Your own private copy of the demo data.</p>
+          <div id="customers" class="customers"></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Orders</h2><button class="link" id="reset-data" title="Start over with fresh demo data">Reset data</button></div>
+          <ul id="orders" class="orders"><li class="muted">Loading…</li></ul>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Try asking</h2></div>
+          <div id="suggestions" class="suggestions"></div>
+        </div>
+      </section>
+
+      <section class="col chat-col">
+        <div class="card chat">
+          <div class="card-h">
+            <h2>2 · Chat with the agent</h2>
+            <button class="link" id="new-thread">New conversation</button>
+          </div>
+          <div id="messages" class="messages" aria-live="polite"></div>
+          <form id="composer" class="composer">
+            <textarea id="input" rows="1" maxlength="4000" placeholder="Ask about an order or a policy…" aria-label="Message"></textarea>
+            <button id="send" type="submit">Send</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="col side">
+        <div class="card">
+          <div class="card-h">
+            <h2>3 · Be the supervisor</h2>
+            <span class="pill" id="queue-count">0 waiting</span>
+          </div>
+          <p class="hint block">Refunds and cancellations pause here until you approve, decline, or approve a smaller amount.</p>
+          <div id="queue" class="queue"><p class="muted">Nothing waiting for approval.</p></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Under the hood</h2><span class="hint" id="trace-total"></span></div>
+          <div id="triage" class="triage"></div>
+          <div id="trace" class="trace"><p class="muted">Send a message to see each step: triage, model calls, tool calls and how long each took.</p></div>
+          <details class="audit"><summary>Audit trail for this conversation</summary><ol id="audit"></ol></details>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- How it works -->
+  <main id="tab-how" class="panel">
+    <div class="prose">
+      <h2>What happens when you send a message</h2>
+      <svg class="diagram" viewBox="0 30 920 290" role="img" aria-label="Request flow: triage, agent loop with MCP tools, supervisor approval, Postgres">
+        <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker></defs>
+        <g class="d-node"><rect x="10" y="135" width="120" height="56" rx="10"/><text x="70" y="160">Customer</text><text x="70" y="178" class="sub">POST /chat/stream</text></g>
+        <g class="d-node"><rect x="175" y="135" width="130" height="56" rx="10"/><text x="240" y="160">Guardrails</text><text x="240" y="178" class="sub">redact OTPs, cards</text></g>
+        <g class="d-node"><rect x="350" y="135" width="130" height="56" rx="10"/><text x="415" y="160">Triage</text><text x="415" y="178" class="sub">intent · priority</text></g>
+        <g class="d-node accent"><rect x="525" y="135" width="130" height="56" rx="10"/><text x="590" y="160">Agent (LLM)</text><text x="590" y="178" class="sub">LangGraph loop</text></g>
+        <g class="d-node"><rect x="350" y="250" width="130" height="56" rx="10"/><text x="415" y="275">Human handoff</text><text x="415" y="293" class="sub">legal, safety, fraud</text></g>
+        <g class="d-node"><rect x="700" y="40" width="210" height="56" rx="10"/><text x="805" y="65">Read-only tools: run now</text><text x="805" y="83" class="sub">search_policies · get_order</text></g>
+        <g class="d-node warn"><rect x="700" y="135" width="210" height="56" rx="10"/><text x="805" y="160">Refund / cancel: pause</text><text x="805" y="178" class="sub">interrupt() → supervisor</text></g>
+        <g class="d-node"><rect x="700" y="250" width="210" height="56" rx="10"/><text x="805" y="275">MCP server → Postgres</text><text x="805" y="293" class="sub">business rules enforced here</text></g>
+        <path d="M130 163H173" class="d-edge"/>
+        <path d="M305 163H348" class="d-edge"/>
+        <path d="M480 163H523" class="d-edge"/>
+        <path d="M415 191V248" class="d-edge"/>
+        <path d="M655 150C676 120 680 80 698 68" class="d-edge"/>
+        <path d="M655 163H698" class="d-edge"/>
+        <path d="M805 191V248" class="d-edge dashed"/>
+        <text x="815" y="226" class="d-label">after approval</text>
+        <path d="M700 292C640 292 600 250 592 193" class="d-edge"/>
+        <text x="470" y="236" class="d-label">results back to the agent</text>
+      </svg>
+
+      <div class="cols">
+        <div>
+          <h3>Answers you can check</h3>
+          <p>Policy facts come from <b>hybrid retrieval</b>: pgvector embeddings plus Postgres full-text search, fused with reciprocal rank fusion and reranked by a cross-encoder. Every fact ends with the excerpt id it came from, like <code>[refunds#2]</code>, and citations are validated against what was actually retrieved.</p>
+          <h3>Safe actions</h3>
+          <ul>
+            <li><b>Approval lives with the tool.</b> MCP tools marked <code>destructive_hint</code> pause the graph with <code>interrupt()</code>, and the turn resumes when a supervisor decides, even hours later or after a restart, because state is checkpointed in Postgres.</li>
+            <li><b>The model never picks the account.</b> <code>customer_id</code> is removed from the tool schemas and filled in from the signed session.</li>
+            <li><b>Rules live in the database</b>, not the prompt: no refund above what's left on an order, none before delivery, and no reading other customers' orders.</li>
+            <li><b>Guardrails</b> remove card numbers and OTPs before the model sees them and flag prompt-injection attempts.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Measured, not just demoed</h3>
+          <p>Every PR runs evals in CI: 75+ policy questions (some deliberately unanswerable), multi-turn agent tasks that score both <i>acting when allowed</i> and <i>holding back when not</i> (prompt injection, another customer's order, outside the return window), retrieval ablations, and an LLM judge whose agreement with human labels is measured. See the <a href="#" data-goto="evals">Evals</a> tab.</p>
+          <h3>Production pieces</h3>
+          <ul>
+            <li>OpenTelemetry spans for every step (the "Under the hood" panel), Prometheus metrics and a Grafana dashboard</li>
+            <li>Signed sessions, a private data sandbox per visitor, per-IP rate limits and a daily model budget</li>
+            <li>Server-sent events stream each step as it happens</li>
+            <li>A Qwen3-0.6B triage router fine-tuned with LoRA, served by vLLM, can replace the large model for triage</li>
+          </ul>
+          <h3>Stack</h3>
+          <p class="stack"><span>FastAPI</span><span>LangGraph</span><span>MCP</span><span>Postgres + pgvector</span><span>fastembed</span><span>Groq / Claude</span><span>OpenTelemetry</span><span>Prometheus</span><span>Grafana</span><span>vLLM</span><span>LoRA</span><span>GitHub Actions</span><span>Docker</span></p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Evals -->
+  <main id="tab-evals" class="panel">
+    <div class="prose wide" id="evals"><p class="muted">Loading eval results…</p></div>
+  </main>
+
+  <footer class="foot">Demo data is fictional and private to your browser session; it's deleted after 24 hours. Built by Rajdeep Nayak.</footer>
+  <script src="app.js"></script>
+</body>
+</html>

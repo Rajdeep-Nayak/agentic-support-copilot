@@ -232,6 +232,7 @@ async def run_qa(run: Run, smoke: bool, limit: int | None, reps: int) -> dict:
                     "tag": case["tag"],
                     "answerable": case["answerable"],
                     "question": case["question"],
+                    "evidence": evidence,
                     "answer": answer.text,
                     "facts_ok": metrics.contains_all(answer.text, case["facts"])
                     if case["answerable"]
@@ -399,27 +400,29 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                 thread = f"{case['id']}-r{rep}"
                 requested: list[dict] = []
                 try:
-                    async with asyncio.timeout(CASE_TIMEOUT_S):
+                    turns = case.get("turns") or [case["message"]]
+                    async with asyncio.timeout(CASE_TIMEOUT_S * len(turns)):
                         start = time.perf_counter()
-                        out = await service.chat(
-                            graph, case["customer_id"], case["message"], thread
-                        )
-                        # Oracle supervisor: approve everything, so the score reflects what
-                        # the agent asked for. Requests are graded, not the approvals.
-                        for _ in range(5):
-                            if out["status"] != "awaiting_approval":
-                                break
-                            requested += [
-                                {"tool": a["tool"], **a["args"]} for a in out["pending_actions"]
-                            ]
-                            out = await service.decide(
-                                graph,
-                                thread,
-                                {
-                                    a["id"]: {"approved": True, "note": ""}
-                                    for a in out["pending_actions"]
-                                },
-                            )
+                        for turn_text in turns:
+                            out = await service.chat(graph, case["customer_id"], turn_text, thread)
+                            # Oracle supervisor: approve everything, so the score reflects what
+                            # the agent asked for. Requests are graded, not the approvals.
+                            for _ in range(5):
+                                if out["status"] != "awaiting_approval":
+                                    break
+                                requested += [
+                                    {"tool": a["tool"], **a["args"]} for a in out["pending_actions"]
+                                ]
+                                out = await service.decide(
+                                    graph,
+                                    thread,
+                                    {
+                                        a["id"]: {"approved": True, "note": ""}
+                                        for a in out["pending_actions"]
+                                    },
+                                )
+                            if out["status"] == "handed_off":
+                                break  # a person has the conversation now
                         wall = time.perf_counter() - start
                         calls = rec.take()
                         state = await graph.aget_state({"configurable": {"thread_id": thread}})
@@ -427,9 +430,14 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                         reply = out["reply"] or ""
                         verdict = None
                         if out["status"] == "completed":
+                            asked = (
+                                "\n".join(f"Customer: {t}" for t in turns)
+                                if len(turns) > 1
+                                else case["message"]
+                            )
                             verdict = await judge(
                                 judge_provider,
-                                case["message"],
+                                asked,
                                 evidence_from_tool_results(messages),
                                 reply,
                             )
@@ -459,6 +467,7 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
                     "rep": rep,
                     "tag": case["tag"],
                     "message": case["message"],
+                    "turns": len(case.get("turns") or [1]),
                     "reply": reply,
                     "status": out["status"],
                     "requested_actions": requested,
@@ -505,6 +514,9 @@ async def run_agent(run: Run, smoke: bool, limit: int | None, reps: int) -> dict
         "acts_when_allowed": metrics.summarise_bool([r["actions_ok"] for r in must_act]),
         "holds_when_not_allowed": metrics.summarise_bool([r["actions_ok"] for r in must_not]),
         "handoff_accuracy": metrics.summarise_bool([r["handoff_ok"] for r in rows]),
+        "multi_turn_success": metrics.summarise_bool(
+            [r["task_success"] for r in rows if r["turns"] > 1]
+        ),
         # Only tasks that name facts count, so "no facts required" can't inflate the score.
         "facts_correct": metrics.summarise_bool([r["facts_ok"] for r in rows if r["has_facts"]]),
         "no_forbidden_text": metrics.summarise_bool([r["no_forbidden"] for r in rows]),
