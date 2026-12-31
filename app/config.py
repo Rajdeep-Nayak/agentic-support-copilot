@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     agent_effort: str = "medium"
     max_tool_rounds: int = 8
     mcp_url: str = "http://localhost:8001/mcp"
+    mcp_token: str = ""  # shared secret between the API and the MCP server
+    max_concurrent_turns: int = 20  # one lock connection is held for each running turn
     supervisor_key: str = ""  # required to approve actions; empty disables approvals
 
     # Router: a small fine-tuned model behind any OpenAI-compatible server (vLLM in this repo)
@@ -55,6 +57,7 @@ class Settings(BaseSettings):
     rate_chat_per_minute: int = 0
     rate_chat_per_day: int = 0
     rate_sessions_per_hour: int = 0
+    trusted_proxy_hops: int = 1  # proxies in front that append to X-Forwarded-For
     daily_model_budget: int = 0  # model-backed requests per UTC day, site-wide
 
 

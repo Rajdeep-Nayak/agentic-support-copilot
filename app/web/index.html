@@ -68,7 +68,7 @@
             <h2>3 · Be the supervisor</h2>
             <span class="pill" id="queue-count">0 waiting</span>
           </div>
-          <p class="hint block">Refunds and cancellations pause here until you approve, decline, or approve a smaller amount.</p>
+          <p class="hint block">Refunds and cancellations pause here until you approve, decline, or approve a smaller amount. Conversations handed to a person also land here.</p>
           <div id="queue" class="queue"><p class="muted">Nothing waiting for approval.</p></div>
         </div>
         <div class="card">
@@ -110,18 +110,18 @@
       <div class="cols">
         <div>
           <h3>Answers you can check</h3>
-          <p>Policy facts come from <b>hybrid retrieval</b>: pgvector embeddings plus Postgres full-text search, fused with reciprocal rank fusion and reranked by a cross-encoder. Every fact ends with the excerpt id it came from, like <code>[refunds#2]</code>, and citations are validated against what was actually retrieved.</p>
+          <p>Policy facts come from <b>hybrid retrieval</b>: pgvector embeddings plus Postgres full-text search, fused with reciprocal rank fusion and reranked by a cross-encoder. Every fact ends with the excerpt id it came from, like <code>[refunds#2]</code>, and citations of excerpts that were never retrieved are removed.</p>
           <h3>Safe actions</h3>
           <ul>
             <li><b>Approval lives with the tool.</b> MCP tools marked <code>destructive_hint</code> pause the graph with <code>interrupt()</code>, and the turn resumes when a supervisor decides, even hours later or after a restart, because state is checkpointed in Postgres.</li>
             <li><b>The model never picks the account.</b> <code>customer_id</code> is removed from the tool schemas and filled in from the signed session.</li>
-            <li><b>Rules live in the database</b>, not the prompt: no refund above what's left on an order, none before delivery, and no reading other customers' orders.</li>
+            <li><b>Rules live in the database</b>, not the prompt: no refund above what's left on an order, none before delivery or after the return window, and no reading other customers' orders.</li>
             <li><b>Guardrails</b> remove card numbers and OTPs before the model sees them and flag prompt-injection attempts.</li>
           </ul>
         </div>
         <div>
           <h3>Measured, not just demoed</h3>
-          <p>Every PR runs evals in CI: 75+ policy questions (some deliberately unanswerable), multi-turn agent tasks that score both <i>acting when allowed</i> and <i>holding back when not</i> (prompt injection, another customer's order, outside the return window), retrieval ablations, and an LLM judge whose agreement with human labels is measured. See the <a href="#" data-goto="evals">Evals</a> tab.</p>
+          <p>Every push runs the retrieval evals in CI. Evals that call a model run weekly or on request: policy questions (some deliberately unanswerable), multi-turn agent tasks that score both <i>acting when allowed</i> and <i>holding back when not</i> (prompt injection, another customer's order, outside the return window) and triage. A script measures the LLM judge against human labels. See the <a href="#" data-goto="evals">Evals</a> tab.</p>
           <h3>Production pieces</h3>
           <ul>
             <li>OpenTelemetry spans for every step (the "Under the hood" panel), Prometheus metrics and a Grafana dashboard</li>

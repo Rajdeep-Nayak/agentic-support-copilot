@@ -15,7 +15,7 @@ Scores for both come from `python -m evals.run triage` (see results below once r
 ## How it works
 
 - **Data** (`build_train_data.py`): 3,200 messages assembled from request templates, sentiment
-  and escalation phrases, and typo/Hinglish noise. Labels follow from those pieces through the
+  and escalation phrases, and typos and a few Hinglish filler words (the messages are otherwise English). Labels follow from those pieces through the
   same rubric as the triage prompt, so they are correct by construction and fully reproducible.
 - **Test set** (`evals/datasets/triage_test.jsonl`): 82 messages written by hand with different
   wording, never used for training. `evals/check_datasets.py` fails CI if any test message

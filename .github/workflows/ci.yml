@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[dev]"
+      - run: pip install -c requirements.lock -e ".[dev]"
       - run: ruff check . && ruff format --check .
       - run: pytest -q
 
@@ -74,7 +74,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[dev]"
+      - run: pip install -c requirements.lock -e ".[dev]"
       - name: Start the app
         run: |
           python -m app.serve > serve.log 2>&1 &
@@ -111,7 +111,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[dev]"
+      - run: pip install -c requirements.lock -e ".[dev]"
       - name: Check eval datasets
         run: python -m evals.check_datasets
       - name: Run retrieval evals and enforce thresholds
@@ -146,12 +146,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[dev]"
+      - run: pip install -c requirements.lock -e ".[dev]"
       - name: Run Q&A evals and enforce thresholds
         run: python -m evals.run qa --smoke --gate --run-id ci-${{ github.run_id }}-qa
       - name: Run agent evals and enforce thresholds
         if: ${{ !cancelled() }} # a Q&A gate failure shouldn't hide the agent's scores
         run: python -m evals.run agent --smoke --gate --run-id ci-${{ github.run_id }}-agent
+      - name: Run triage evals and enforce thresholds
+        if: ${{ !cancelled() }}
+        run: python -m evals.run triage --gate --run-id ci-${{ github.run_id }}-triage
       - name: Upload eval results
         if: always()
         uses: actions/upload-artifact@v4

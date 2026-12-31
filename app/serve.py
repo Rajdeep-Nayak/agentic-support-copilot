@@ -8,6 +8,7 @@ compose runs the same pieces as separate services instead."""
 import asyncio
 import logging
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -114,17 +115,21 @@ def start_mcp(port: int) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    prepare_database()
+    # The MCP server is only reachable from this container; the token also keeps out anything
+    # else running in it. Set before the settings are first read.
+    os.environ.setdefault("MCP_TOKEN", secrets.token_urlsafe(32))
     mcp_port = int(os.environ.get("MCP_PORT", "8001"))
     os.environ.setdefault("MCP_URL", f"http://127.0.0.1:{mcp_port}/mcp")
+    prepare_database()
     start_mcp(mcp_port)
     wait_for_port(mcp_port)
     config = uvicorn.Config(
         "app.main:app",
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "7860")),
-        proxy_headers=True,
-        forwarded_allow_ips="*",
+        # Off: it would take the client IP from the spoofable first X-Forwarded-For entry.
+        # app.main.client_ip reads that header itself when TRUST_PROXY is set.
+        proxy_headers=False,
         loop="none",
     )
     # psycopg's async mode can't use Windows' default Proactor loop.

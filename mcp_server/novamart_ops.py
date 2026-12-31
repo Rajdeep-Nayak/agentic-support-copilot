@@ -9,14 +9,18 @@ Every tool takes `customer_id`; the agent injects it from the authenticated sess
 hides it from the model, so the model can never act on another customer's orders."""
 
 import os
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from starlette.responses import Response
 
 from app import db, retrieval
+from app.config import get_settings
 from app.ops import store
 
 READ_ONLY = ToolAnnotations(read_only_hint=True)
@@ -62,19 +66,21 @@ def build_server() -> MCPServer:
             return store.get_order(conn, customer_id, order_id)
 
     @server.tool(annotations=DESTRUCTIVE)
-    def cancel_order(customer_id: str, order_id: str, reason: str) -> dict:
+    def cancel_order(customer_id: str, order_id: str, reason: str, request_id: str = "") -> dict:
         """Cancel an order that has not been delivered yet. Prepaid orders are refunded in
         full automatically. Requires human approval."""
         with ops() as conn:
-            return store.cancel_order(conn, customer_id, order_id, reason)
+            return store.cancel_order(conn, customer_id, order_id, reason, request_id)
 
     @server.tool(annotations=DESTRUCTIVE)
-    def issue_refund(customer_id: str, order_id: str, amount_inr: float, reason: str) -> dict:
+    def issue_refund(
+        customer_id: str, order_id: str, amount_inr: float, reason: str, request_id: str = ""
+    ) -> dict:
         """Refund part or all of a delivered, returned or cancelled order to the original
         payment method. The amount can't exceed what is still refundable. Requires human
         approval."""
         with ops() as conn:
-            return store.issue_refund(conn, customer_id, order_id, amount_inr, reason)
+            return store.issue_refund(conn, customer_id, order_id, amount_inr, reason, request_id)
 
     return server
 
@@ -91,7 +97,26 @@ def http_app():
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *extra],
         allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
     )
-    return build_server().streamable_http_app(transport_security=security)
+    app = build_server().streamable_http_app(transport_security=security)
+    return _guard(app, get_settings().mcp_token)
+
+
+def _guard(app, token: str):
+    """Require `Authorization: Bearer <token>` when a token is configured: whoever can call
+    these tools can act on any customer's orders. /metrics (counts only) stays open."""
+    expected = f"Bearer {token}".encode()
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "http":
+            if scope["path"] == "/metrics":
+                response = Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+                return await response(scope, receive, send)
+            given = dict(scope["headers"]).get(b"authorization", b"")
+            if token and not secrets.compare_digest(given, expected):
+                return await Response("unauthorized", status_code=401)(scope, receive, send)
+        return await app(scope, receive, send)
+
+    return guarded
 
 
 if __name__ == "__main__":
@@ -101,5 +126,7 @@ if __name__ == "__main__":
 
     setup_tracing("novamart-ops-mcp")  # no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set
     port = int(os.environ.get("MCP_PORT", "8001"))
-    host = os.environ.get("MCP_HOST", "0.0.0.0")
+    host = os.environ.get("MCP_HOST", "127.0.0.1")
+    if host not in ("127.0.0.1", "localhost", "::1") and not get_settings().mcp_token:
+        raise SystemExit("Set MCP_TOKEN before listening beyond localhost.")
     uvicorn.run(http_app(), host=host, port=port)

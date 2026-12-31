@@ -335,14 +335,49 @@ async function refreshOrders() {
 // ---------------------------------------------------------------------------------------------
 
 async function refreshQueue() {
-  let rows;
-  try { rows = await api("approvals", { token: state.session.supervisor_token }); }
+  let rows, handoffs;
+  try {
+    const token = state.session.supervisor_token;
+    [rows, handoffs] = await Promise.all([api("approvals", { token }), api("handoffs", { token })]);
+  }
   catch (err) { $("#queue").replaceChildren(el("p", { class: "muted" }, err.message)); return; }
-  const count = rows.reduce((n, r) => n + r.pending_actions.length, 0);
+  const count = rows.reduce((n, r) => n + r.pending_actions.length, 0) + handoffs.length;
   $("#queue-count").textContent = `${count} waiting`;
   $("#queue-count").classList.toggle("hot", count > 0);
-  if (!rows.length) { $("#queue").replaceChildren(el("p", { class: "muted" }, "Nothing waiting for approval.")); return; }
-  $("#queue").replaceChildren(...rows.map(queueItem));
+  // Don't redraw over a reply the supervisor is typing.
+  if ($("#queue").contains(document.activeElement)) return;
+  if (!count) { $("#queue").replaceChildren(el("p", { class: "muted" }, "Nothing waiting for you.")); return; }
+  $("#queue").replaceChildren(...rows.map(queueItem), ...handoffs.map(handoffItem));
+}
+
+function handoffItem(row) {
+  const cust = state.session.customers.find((c) => c.id === row.customer);
+  const reply = el("input", { type: "text", placeholder: "Reply to the customer", maxlength: 1000 });
+  const sendReply = el("button", { class: "approve" }, "Reply");
+  const resolve = el("button", { class: "decline" }, "Reply and close");
+  const answer = async (close) => {
+    const message = reply.value.trim();
+    if (!message) { reply.focus(); return; }
+    sendReply.disabled = resolve.disabled = true;
+    try {
+      await api(`threads/${encodeURIComponent(row.thread_id)}/reply`, { method: "POST", body: { message, resolve: close }, token: state.session.supervisor_token });
+      if (state.customer !== row.customer) selectCustomer(row.customer);
+      state.threads[row.customer] = row.thread_id;
+      addMsg("agent", message);
+    } catch (err) {
+      addMsg("error", err.message);
+    } finally {
+      document.activeElement?.blur();
+      refreshQueue();
+    }
+  };
+  sendReply.addEventListener("click", () => answer(false));
+  resolve.addEventListener("click", () => answer(true));
+  return el("div", { class: "qitem" },
+    el("div", { class: "who" }, el("span", {}, cust ? `${cust.name} (${row.customer})` : row.customer), el("span", {}, "handed off")),
+    row.preview ? el("div", { class: "quote" }, `"${row.preview.slice(0, 140)}"`) : null,
+    reply,
+    el("div", { class: "qactions" }, sendReply, resolve));
 }
 
 function queueItem(row) {

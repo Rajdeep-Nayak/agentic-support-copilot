@@ -13,7 +13,7 @@ from pathlib import Path
 from huggingface_hub import HfApi
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ["Dockerfile", "pyproject.toml"]
+FILES = ["Dockerfile", "pyproject.toml", "requirements.lock"]
 DIRS = ["app", "mcp_server", "data"]
 
 

@@ -29,10 +29,10 @@ def test_list_orders_is_scoped_to_customer(conn):
 
 
 def test_refund_cannot_exceed_remaining_amount(conn):
-    store.issue_refund(conn, "C001", "NM1001", 1000, "defective")
+    store.issue_refund(conn, "C003", "NM3002", 2000, "returned")
     with pytest.raises(store.OpsError, match="exceeds"):
-        store.issue_refund(conn, "C001", "NM1001", 300, "again")
-    assert store.get_order(conn, "C001", "NM1001")["refunded_inr"] == 1000
+        store.issue_refund(conn, "C003", "NM3002", 600, "again")
+    assert store.get_order(conn, "C003", "NM3002")["refunded_inr"] == 2000
 
 
 def test_refund_not_allowed_before_delivery(conn):
@@ -48,6 +48,30 @@ def test_cancel_prepaid_order_refunds_in_full(conn):
 
 def test_cancel_cod_order_has_no_refund(conn):
     assert store.cancel_order(conn, "C002", "NM2001", "no longer needed")["refund"] is None
+
+
+def test_cancelled_cod_order_cannot_be_refunded(conn):
+    store.cancel_order(conn, "C002", "NM2001", "no longer needed")
+    with pytest.raises(store.OpsError, match="never paid"):
+        store.issue_refund(conn, "C002", "NM2001", 100, "money back")
+
+
+def test_replacement_only_and_return_window_are_enforced(conn):
+    with pytest.raises(store.OpsError, match="replaced, not refunded"):
+        store.issue_refund(conn, "C001", "NM1001", 100, "broken")
+    conn.execute(
+        "UPDATE orders SET category = 'home', delivered_at = now() - interval '30 days'"
+        " WHERE customer_id = 'C001' AND id = 'NM1003'"
+    )
+    with pytest.raises(store.OpsError, match="window"):
+        store.issue_refund(conn, "C001", "NM1003", 100, "late")
+
+
+def test_replayed_tool_call_refunds_once(conn):
+    first = store.issue_refund(conn, "C003", "NM3002", 500, "partial", "th:3:call_1")
+    again = store.issue_refund(conn, "C003", "NM3002", 500, "partial", "th:3:call_1")
+    assert again == first
+    assert store.get_order(conn, "C003", "NM3002")["refunded_inr"] == 500
 
 
 def test_delivered_order_cannot_be_cancelled(conn):

@@ -9,7 +9,13 @@ from decimal import Decimal
 import psycopg
 from psycopg.rows import dict_row
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+# From data/policies/returns.md: days from delivery, and the categories that only get replaced.
+RETURN_WINDOW_DAYS = {"fashion": 15, "footwear": 15}
+DEFAULT_RETURN_WINDOW_DAYS = 10
+PLUS_EXTRA_DAYS = 5
+REPLACEMENT_ONLY = ("electronics", "appliances")
 
 # Orders are keyed by (customer_id, id): each public demo visitor gets a private copy of the
 # demo customers (a "sandbox", ids like "k3f9a2:C001") with the same order ids, so visitors
@@ -45,6 +51,8 @@ CREATE TABLE refunds (
     amount_inr  NUMERIC(10, 2) NOT NULL CHECK (amount_inr > 0),
     reason      TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    request_id  TEXT,  -- the tool call that asked for it: a replayed call pays out once
+    UNIQUE (customer_id, order_id, request_id),
     FOREIGN KEY (customer_id, order_id) REFERENCES orders(customer_id, id) ON DELETE CASCADE
 );
 """
@@ -116,8 +124,26 @@ def list_orders(conn: psycopg.Connection, customer_id: str, limit: int = 10) -> 
     return [_public(r, _refunded_total(conn, customer_id, r["id"])) for r in rows]
 
 
-def cancel_order(conn: psycopg.Connection, customer_id: str, order_id: str, reason: str) -> dict:
+def _earlier_refund(
+    conn: psycopg.Connection, customer_id: str, order_id: str, request_id: str
+) -> dict | None:
+    """The refund this request already made, if the same tool call is being replayed."""
+    if not request_id:
+        return None
+    row = conn.execute(
+        "SELECT id, amount_inr FROM refunds"
+        " WHERE customer_id = %s AND order_id = %s AND request_id = %s",
+        (customer_id, order_id, request_id),
+    ).fetchone()
+    return row and {"refund_id": row[0], "order_id": order_id, "amount_inr": float(row[1])}
+
+
+def cancel_order(
+    conn: psycopg.Connection, customer_id: str, order_id: str, reason: str, request_id: str = ""
+) -> dict:
     order = _order_row(conn, order_id, customer_id)
+    if done := _earlier_refund(conn, customer_id, order_id, request_id):
+        return {"order_id": order_id, "status": "cancelled", "refund": done}
     if order["status"] not in ("placed", "shipped"):
         raise OpsError(f"Order {order_id} is {order['status']} and can no longer be cancelled.")
     conn.execute(
@@ -127,34 +153,67 @@ def cancel_order(conn: psycopg.Connection, customer_id: str, order_id: str, reas
     refund = None
     if order["payment_method"] != "COD":  # prepaid orders are refunded in full on cancellation
         amount = Decimal(order["amount_inr"])
-        refund = _insert_refund(conn, customer_id, order_id, amount, f"Cancelled: {reason}")
+        refund = _insert_refund(
+            conn, customer_id, order_id, amount, f"Cancelled: {reason}", request_id
+        )
     return {"order_id": order_id, "status": "cancelled", "refund": refund}
 
 
+def _check_return_policy(conn: psycopg.Connection, order: dict) -> None:
+    """Refunds on an order the customer still has (delivered, not yet returned)."""
+    if order["category"] in REPLACEMENT_ONLY:
+        raise OpsError(
+            f"Order {order['id']} is {order['category']}: defects are replaced, not refunded."
+        )
+    (is_plus,) = conn.execute(
+        "SELECT is_plus FROM customers WHERE id = %s", (order["customer_id"],)
+    ).fetchone()
+    window = RETURN_WINDOW_DAYS.get(order["category"], DEFAULT_RETURN_WINDOW_DAYS)
+    window += PLUS_EXTRA_DAYS if is_plus else 0
+    if datetime.now(UTC) - order["delivered_at"] > timedelta(days=window + 1):
+        raise OpsError(f"The {window}-day return window for order {order['id']} has closed.")
+
+
 def issue_refund(
-    conn: psycopg.Connection, customer_id: str, order_id: str, amount_inr: float, reason: str
+    conn: psycopg.Connection,
+    customer_id: str,
+    order_id: str,
+    amount_inr: float,
+    reason: str,
+    request_id: str = "",
 ) -> dict:
     order = _order_row(conn, order_id, customer_id)
+    if done := _earlier_refund(conn, customer_id, order_id, request_id):
+        return done
     amount = Decimal(str(amount_inr)).quantize(Decimal("0.01"))
     if amount <= 0:
         raise OpsError("Refund amount must be positive.")
     if order["status"] not in ("delivered", "returned", "cancelled"):
         raise OpsError(f"Order {order_id} is {order['status']}; refunds start after delivery.")
+    if order["status"] == "cancelled" and order["payment_method"] == "COD":
+        raise OpsError(f"Order {order_id} was cash on delivery and never paid for.")
+    if order["status"] == "delivered":
+        _check_return_policy(conn, order)
     remaining = Decimal(order["amount_inr"]) - _refunded_total(conn, customer_id, order_id)
     if amount > remaining:
         raise OpsError(
             f"Refund of ₹{amount} exceeds the ₹{remaining} still refundable on {order_id}."
         )
-    return _insert_refund(conn, customer_id, order_id, amount, reason)
+    return _insert_refund(conn, customer_id, order_id, amount, reason, request_id)
 
 
 def _insert_refund(
-    conn: psycopg.Connection, customer_id: str, order_id: str, amount: Decimal, reason: str
+    conn: psycopg.Connection,
+    customer_id: str,
+    order_id: str,
+    amount: Decimal,
+    reason: str,
+    request_id: str = "",
 ) -> dict:
     (refund_id,) = conn.execute(
-        "INSERT INTO refunds (customer_id, order_id, amount_inr, reason)"
-        " VALUES (%s, %s, %s, %s) RETURNING id",
-        (customer_id, order_id, amount, reason),
+        "INSERT INTO refunds (customer_id, order_id, amount_inr, reason, request_id)"
+        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (customer_id, order_id, amount, reason, request_id or None),
     ).fetchone()
     return {"refund_id": refund_id, "order_id": order_id, "amount_inr": float(amount)}
 

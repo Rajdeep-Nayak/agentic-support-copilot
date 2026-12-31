@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,6 +13,7 @@ from typing import Any
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from mcp.client.client import Client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -51,13 +52,31 @@ class Coordination:
 coordination = Coordination()
 
 
+def _mcp_transport(url: str, token: str) -> Any:
+    if not token:
+        return url
+    http = create_mcp_http_client(headers={"Authorization": f"Bearer {token}"})
+    return streamable_http_client(url, http_client=http)
+
+
+async def sweep(graph: Any) -> int:
+    """Delete the conversations of purged demo sandboxes, checkpoints included."""
+    ids = await coordination.registry.orphans()
+    for thread_id in ids:
+        await graph.checkpointer.adelete_thread(thread_id)
+        await coordination.registry.forget(thread_id)
+    return len(ids)
+
+
 async def open_agent(stack: AsyncExitStack, mcp_target: Any = None, checkpointer: Any = None):
     """Connect to the MCP server and checkpoint store, and compile the graph."""
     s = get_settings()
-    mcp_client = await stack.enter_async_context(Client(mcp_target or s.mcp_url))
+    mcp_client = await stack.enter_async_context(
+        Client(mcp_target or _mcp_transport(s.mcp_url, s.mcp_token))
+    )
     gateway = await ToolGateway(mcp_client).load()
     if checkpointer is None:
-        # One pool for checkpoints, locks and the approvals index. A single shared connection
+        # One pool for checkpoints and the approvals index. A single shared connection
         # (from_conn_string) would serialise every conversation's checkpoint reads and writes.
         pool = AsyncConnectionPool(
             s.database_url,
@@ -71,7 +90,19 @@ async def open_agent(stack: AsyncExitStack, mcp_target: Any = None, checkpointer
         stack.push_async_callback(pool.close)
         checkpointer = AsyncPostgresSaver(pool)
         await checkpointer.setup()
-        coordination.locks = PgLocks(pool)
+        # Locks get their own pool: each is held for a whole turn, and turns must never wait
+        # on each other's locks for the connection they need to save a checkpoint.
+        lock_pool = AsyncConnectionPool(
+            s.database_url,
+            min_size=1,
+            max_size=s.max_concurrent_turns,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+            check=AsyncConnectionPool.check_connection,
+            open=False,
+        )
+        await lock_pool.open(wait=True, timeout=30)
+        stack.push_async_callback(lock_pool.close)
+        coordination.locks = PgLocks(lock_pool)
         coordination.registry = await PgRegistry(pool).setup()
     main = TracedProvider(make_provider("main"), "agent")
     router = TracedProvider(make_provider("router"), "triage")
@@ -159,8 +190,11 @@ def _events_from_update(chunk: dict) -> list[tuple[str, dict]]:
     return events
 
 
-async def _run(graph: Any, thread_id: str, graph_input: Any, preview: str | None):
+async def _run(graph: Any, thread_id: str, prepare: Callable[[], Awaitable[tuple]]):
     """Run the graph to its next stop and yield (event, data) pairs as it goes.
+
+    `prepare` runs once the thread's lock is held, so what it checks can't change underneath
+    it. It returns (graph input, registry preview).
 
     The run happens in its own task, holding the thread's lock, and always finishes and
     records its result even if the caller stops listening (a closed browser tab must not leave
@@ -194,6 +228,11 @@ async def _run(graph: Any, thread_id: str, graph_input: Any, preview: str | None
         await lock.__aenter__()
     except Busy as exc:
         raise ThreadError(409, "This conversation is already working on a reply.") from exc
+    try:
+        graph_input, preview = await prepare()
+    except BaseException:
+        await lock.__aexit__(None, None, None)
+        raise
     task = asyncio.create_task(worker(lock))
     yield "started", {}
     try:
@@ -210,25 +249,27 @@ async def chat_events(
     """Validate, then stream the turn. Raises ThreadError before the first event."""
     thread_id = thread_id or str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
-    snapshot = await graph.aget_state(config)
-    if snapshot.values:
-        if snapshot.values.get("customer_id") != customer_id:
-            raise ThreadError(404, "Conversation not found.")
-        if snapshot.interrupts:
-            raise ThreadError(409, "This conversation is waiting for a supervisor's decision.")
-
     checked = guardrails.check_input(message)
-    for kind in checked.redacted:
-        telemetry.GUARDRAIL.labels(f"input_{kind}").inc()
-    if checked.injection:
-        telemetry.GUARDRAIL.labels("injection_flag").inc()
-        log.warning("possible prompt injection on thread %s", thread_id)
 
-    graph_input = {
-        "customer_id": customer_id,
-        "messages": [{"role": "user", "content": checked.text}],
-    }
-    events = _run(graph, thread_id, graph_input, checked.text[:200])
+    async def prepare() -> tuple:
+        snapshot = await graph.aget_state(config)
+        if snapshot.values:
+            if snapshot.values.get("customer_id") != customer_id:
+                raise ThreadError(404, "Conversation not found.")
+            if snapshot.interrupts:
+                raise ThreadError(409, "This conversation is waiting for a supervisor's decision.")
+        for kind in checked.redacted:
+            telemetry.GUARDRAIL.labels(f"input_{kind}").inc()
+        if checked.injection:
+            telemetry.GUARDRAIL.labels("injection_flag").inc()
+            log.warning("possible prompt injection on thread %s", thread_id)
+        graph_input = {
+            "customer_id": customer_id,
+            "messages": [{"role": "user", "content": checked.text}],
+        }
+        return graph_input, checked.text[:200]
+
+    events = _run(graph, thread_id, prepare)
     await anext(events)  # takes the thread's lock: a busy thread fails here, before streaming
 
     async def stream():
@@ -263,28 +304,36 @@ async def decide_events(
     graph: Any, thread_id: str, decisions: dict[str, dict]
 ) -> AsyncIterator[tuple[str, dict]]:
     config = {"configurable": {"thread_id": thread_id}}
-    snapshot = await graph.aget_state(config)
-    pending = {a["id"]: a for i in snapshot.interrupts for a in i.value["pending_actions"]}
-    if not pending:
-        raise ThreadError(409, "Nothing in this conversation is waiting for approval.")
-    if set(decisions) != set(pending):
-        raise ThreadError(422, f"Decide every pending action exactly once: {sorted(pending)}.")
-    for action_id, d in decisions.items():
-        edits = d.get("args") or {}
-        if edits and not d.get("approved"):
-            raise ThreadError(422, "Changes can only accompany an approval.")
-        unknown = set(edits) - (EDITABLE_ARGS & set(pending[action_id]["args"]))
-        if unknown:
-            raise ThreadError(422, f"These arguments can't be changed: {sorted(unknown)}.")
-        if "amount_inr" in edits and not (
-            isinstance(edits["amount_inr"], int | float) and edits["amount_inr"] > 0
-        ):
-            raise ThreadError(422, "amount_inr must be a positive number.")
-        decision = (
-            "approved_with_changes" if edits else "approved" if d.get("approved") else "declined"
-        )
-        telemetry.APPROVALS.labels(decision).inc()
-    events = _run(graph, thread_id, Command(resume=decisions), None)
+
+    async def prepare() -> tuple:
+        snapshot = await graph.aget_state(config)
+        pending = {a["id"]: a for i in snapshot.interrupts for a in i.value["pending_actions"]}
+        if not pending:
+            raise ThreadError(409, "Nothing in this conversation is waiting for approval.")
+        if set(decisions) != set(pending):
+            raise ThreadError(422, f"Decide every pending action exactly once: {sorted(pending)}.")
+        for action_id, d in decisions.items():
+            edits = d.get("args") or {}
+            if edits and not d.get("approved"):
+                raise ThreadError(422, "Changes can only accompany an approval.")
+            unknown = set(edits) - (EDITABLE_ARGS & set(pending[action_id]["args"]))
+            if unknown:
+                raise ThreadError(422, f"These arguments can't be changed: {sorted(unknown)}.")
+            if "amount_inr" in edits and not (
+                isinstance(edits["amount_inr"], int | float) and edits["amount_inr"] > 0
+            ):
+                raise ThreadError(422, "amount_inr must be a positive number.")
+            decision = (
+                "approved_with_changes"
+                if edits
+                else "approved"
+                if d.get("approved")
+                else "declined"
+            )
+            telemetry.APPROVALS.labels(decision).inc()
+        return Command(resume=decisions), None
+
+    events = _run(graph, thread_id, prepare)
     await anext(events)
 
     async def stream():
@@ -296,6 +345,32 @@ async def decide_events(
 
 async def decide(graph: Any, thread_id: str, decisions: dict[str, dict]) -> dict:
     return await _collect(await decide_events(graph, thread_id, decisions))
+
+
+async def reply(graph: Any, thread_id: str, message: str, resolve: bool) -> dict:
+    """A support person answers a handed-off conversation."""
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        async with coordination.locks.hold(thread_id):
+            snapshot = await graph.aget_state(config)
+            if snapshot.interrupts or (snapshot.values or {}).get("status") != "handed_off":
+                raise ThreadError(409, "This conversation isn't waiting for a support person.")
+            text = guardrails.check_output(message).text
+            await graph.aupdate_state(
+                config,
+                {
+                    "status": "completed" if resolve else "handed_off",
+                    "messages": [
+                        {"role": "assistant", "content": [{"type": "text", "text": text}]}
+                    ],
+                },
+                as_node="handoff",
+            )
+            summary = await _summarise(graph, thread_id)
+            await coordination.registry.record(summary)
+            return summary
+    except Busy as exc:
+        raise ThreadError(409, "This conversation is already working on a reply.") from exc
 
 
 async def get_thread(graph: Any, thread_id: str) -> dict:

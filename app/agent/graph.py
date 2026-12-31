@@ -15,12 +15,14 @@ import operator
 from datetime import date
 from typing import Annotated, Any, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from app import guardrails, telemetry
 from app.agent.tools import ToolGateway
 from app.agent.triage import triage as classify
+from app.citations import drop_unknown, retrieved_ids
 from app.citations import normalise as normalise_citations
 from app.config import get_settings
 from app.providers import Provider
@@ -53,6 +55,9 @@ HANDOFF_REPLY = (
     "I'm connecting you with a member of our support team who can help with this directly. "
     "You'll hear from them shortly on this chat."
 )
+
+
+QUEUED_REPLY = "I've added this to your conversation. A member of our support team will reply here."
 
 
 class State(TypedDict, total=False):
@@ -124,14 +129,34 @@ def build_graph(
         return {"triage": result.model_dump(), "tool_rounds": 0, "status": "running"}
 
     async def handoff_node(state: State) -> dict:
+        reply = {"role": "assistant", "content": [{"type": "text", "text": HANDOFF_REPLY}]}
+        messages: list[dict] = [reply]
+        # Stopping at the round limit leaves the model's last tool calls unanswered, and the
+        # API rejects a history like that on the customer's next message. Answer them first.
+        last = state["messages"][-1]
+        if last["role"] == "assistant":
+            unanswered = [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": b["id"],
+                    "content": "Not run: the conversation was handed to a human.",
+                    "is_error": True,
+                }
+                for b in last["content"]
+                if b.get("type") == "tool_use"
+            ]
+            if unanswered:
+                messages.insert(0, {"role": "user", "content": unanswered})
+        return {"status": "handed_off", "messages": messages}
+
+    async def queued_node(state: State) -> dict:
+        # A person has this conversation: the agent stays out until they hand it back.
         return {
-            "status": "handed_off",
-            "messages": [
-                {"role": "assistant", "content": [{"type": "text", "text": HANDOFF_REPLY}]}
-            ],
+            "messages": [{"role": "assistant", "content": [{"type": "text", "text": QUEUED_REPLY}]}]
         }
 
     async def agent_node(state: State) -> dict:
+        known = retrieved_ids(state["messages"])
         with span("agent.step", round=state.get("tool_rounds", 0)):
             turn = await provider.complete(
                 system=SYSTEM_PROMPT.format(today=date.today().isoformat()),
@@ -141,7 +166,10 @@ def build_graph(
             )
         for block in turn.content:
             if block.get("type") == "text":
-                checked = guardrails.check_output(normalise_citations(block["text"]))
+                cited, removed = drop_unknown(normalise_citations(block["text"]), known)
+                if removed:
+                    telemetry.GUARDRAIL.labels("citation_removed").inc(len(removed))
+                checked = guardrails.check_output(cited)
                 for kind in checked.redacted:
                     telemetry.GUARDRAIL.labels(f"output_{kind}").inc()
                 block["text"] = checked.text
@@ -155,7 +183,7 @@ def build_graph(
             update["status"] = "completed"
         return update
 
-    async def tools_node(state: State) -> dict:
+    async def tools_node(state: State, config: RunnableConfig) -> dict:
         calls = [b for b in state["messages"][-1]["content"] if b["type"] == "tool_use"]
         gated = [c for c in calls if gateway.is_destructive(c["name"])]
 
@@ -184,7 +212,12 @@ def build_graph(
                     args = {**args, **decision["args"]}
                     edits = _describe_edits(call["input"], args)
                 with span(f"tool.{call['name']}", tool=call["name"]) as rec:
-                    res = await gateway.call(call["name"], args, state["customer_id"])
+                    # Stable across a replay of this node, unique to this request.
+                    request_id = (
+                        f"{config['configurable']['thread_id']}:"
+                        f"{len(state['messages']) - 1}:{call['id']}"
+                    )
+                    res = await gateway.call(call["name"], args, state["customer_id"], request_id)
                     rec["is_error"] = res.is_error
                 content, is_error = res.content, res.is_error
                 if edits:
@@ -220,6 +253,9 @@ def build_graph(
         # All results go back in one user message, which keeps parallel tool use working.
         return {"messages": [{"role": "user", "content": results}], "actions": actions}
 
+    def at_start(state: State) -> str:
+        return "queued" if state.get("status") == "handed_off" else "triage"
+
     def after_triage(state: State) -> str:
         return "handoff" if state["triage"]["needs_human"] else "agent"
 
@@ -235,7 +271,9 @@ def build_graph(
     g.add_node("handoff", handoff_node)
     g.add_node("agent", agent_node)
     g.add_node("tools", tools_node)
-    g.add_edge(START, "triage")
+    g.add_node("queued", queued_node)
+    g.add_conditional_edges(START, at_start, ["triage", "queued"])
+    g.add_edge("queued", END)
     g.add_conditional_edges("triage", after_triage, ["handoff", "agent"])
     g.add_conditional_edges("agent", after_agent, ["tools", "handoff", END])
     g.add_edge("tools", "agent")

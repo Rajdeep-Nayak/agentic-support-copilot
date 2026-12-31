@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from app import auth, db, guardrails, llm, retrieval, telemetry
 from app.agent import service
 from app.auth import Principal
+from app.citations import drop_unknown
 from app.config import get_settings
 from app.ops import store
 from app.providers import QuotaExhausted
@@ -52,7 +53,7 @@ async def _keep_agent(app: FastAPI, stop: asyncio.Event) -> None:
             async with AsyncExitStack() as stack:
                 app.state.graph = await service.open_agent(stack)
                 log.info("agent ready")
-                await stop.wait()
+                await _sweep_until(app.state.graph, stop)
                 app.state.graph = None
                 return
         except Exception as exc:  # noqa: BLE001
@@ -65,6 +66,19 @@ async def _keep_agent(app: FastAPI, stop: asyncio.Event) -> None:
         except TimeoutError:
             pass
         delay = min(delay * 2, 30)
+
+
+async def _sweep_until(graph: Any, stop: asyncio.Event, every_s: float = 3600) -> None:
+    while not stop.is_set():
+        try:
+            if swept := await service.sweep(graph):
+                log.info("deleted %d expired demo conversations", swept)
+        except Exception:  # noqa: BLE001
+            log.exception("sandbox sweep failed")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=every_s)
+        except TimeoutError:
+            pass
 
 
 app = FastAPI(title="Support Copilot", version="0.5.0", lifespan=lifespan)
@@ -108,9 +122,12 @@ async def on_quota(request: Request, exc: QuotaExhausted):
 
 def client_ip(request: Request) -> str:
     if get_settings().trust_proxy:
-        forwarded = request.headers.get("x-forwarded-for", "")
+        # Each proxy appends the address it saw, so count from the right: anything further
+        # left was sent by the client and can be made up.
+        forwarded = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",")]
+        forwarded = [p for p in forwarded if p]
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            return forwarded[-min(max(get_settings().trusted_proxy_hops, 1), len(forwarded))]
     return request.client.host if request.client else "unknown"
 
 
@@ -226,14 +243,31 @@ def _search(question: str) -> list[retrieval.Hit]:
         return retrieval.search(conn, question)
 
 
+def customer_budget(request: Request, _: CustomerId) -> None:
+    model_budget(request)  # only after the caller is known to be a customer
+
+
+def supervisor_budget(request: Request, _: Supervisor) -> None:
+    model_budget(request)
+
+
 @app.post("/ask", response_model=AskResponse, dependencies=[Depends(model_budget)])
 async def ask(req: AskRequest) -> AskResponse:
     start = time.perf_counter()
-    question = guardrails.check_input(req.question).text
+    checked = guardrails.check_input(req.question)
+    for kind in checked.redacted:
+        telemetry.GUARDRAIL.labels(f"input_{kind}").inc()
+    if checked.injection:
+        telemetry.GUARDRAIL.labels("injection_flag").inc()
+        log.warning("possible prompt injection on /ask")
+    question = checked.text
     with telemetry.collect_steps() as steps:
         hits = await run_in_threadpool(_search, question)
         result = await llm.answer(question, hits)
     latency_ms = int((time.perf_counter() - start) * 1000)
+    reply, removed = drop_unknown(result.text, {h.citation for h in hits})
+    if removed:
+        telemetry.GUARDRAIL.labels("citation_removed").inc(len(removed))
     log.info(
         "ask latency_ms=%d hits=%s in_tokens=%d out_tokens=%d stop=%s",
         latency_ms,
@@ -243,7 +277,7 @@ async def ask(req: AskRequest) -> AskResponse:
         result.stop_reason,
     )
     return AskResponse(
-        answer=result.text,
+        answer=reply,
         sources=[
             Source(
                 id=h.citation, heading=h.heading, score=round(h.score, 4), snippet=h.content[:200]
@@ -372,7 +406,7 @@ async def _call(coro):
         raise HTTPException(exc.status_code, exc.detail) from exc
 
 
-@app.post("/chat", response_model=ThreadResponse, dependencies=[Depends(model_budget)])
+@app.post("/chat", response_model=ThreadResponse, dependencies=[Depends(customer_budget)])
 async def chat(req: ChatRequest, graph: Graph, cid: CustomerId):
     result = await _call(service.chat(graph, cid, req.message, req.thread_id))
     log.info(
@@ -384,7 +418,7 @@ async def chat(req: ChatRequest, graph: Graph, cid: CustomerId):
     return result
 
 
-@app.post("/chat/stream", dependencies=[Depends(model_budget)])
+@app.post("/chat/stream", dependencies=[Depends(customer_budget)])
 async def chat_stream(req: ChatRequest, graph: Graph, cid: CustomerId):
     """The same turn as /chat, as server-sent events: thread, guardrail, triage, tool_calls,
     tool_results, awaiting_approval, handoff, reply, then done (or error)."""
@@ -409,10 +443,33 @@ async def _thread_for(graph: Any, thread_id: str, who: Principal) -> dict:
 @app.get("/approvals")
 async def approvals(who: Supervisor) -> list[dict]:
     """Conversations waiting for a supervisor, oldest first."""
-    rows = await service.coordination.registry.awaiting(who.sandbox, scoped=who.sandbox is not None)
+    return await _queue(who, "awaiting_approval")
+
+
+async def _queue(who: Principal, status: str) -> list[dict]:
+    rows = await service.coordination.registry.awaiting(
+        who.sandbox, scoped=who.sandbox is not None, status=status
+    )
     for r in rows:
         r["customer"] = (r.pop("customer_id") or "").split(":", 1)[-1]
     return rows
+
+
+@app.get("/handoffs")
+async def handoffs(who: Supervisor) -> list[dict]:
+    """Conversations handed to a person, oldest first."""
+    return await _queue(who, "handed_off")
+
+
+class StaffReply(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    resolve: bool = Field(default=False, description="Hand the conversation back to the agent.")
+
+
+@app.post("/threads/{thread_id}/reply", response_model=ThreadResponse)
+async def staff_reply(thread_id: str, req: StaffReply, graph: Graph, who: Supervisor):
+    await _thread_for(graph, thread_id, who)
+    return await _call(service.reply(graph, thread_id, req.message, req.resolve))
 
 
 @app.get("/threads/{thread_id}", response_model=ThreadResponse)
@@ -423,7 +480,7 @@ async def get_thread(thread_id: str, graph: Graph, who: Supervisor):
 @app.post(
     "/threads/{thread_id}/decisions",
     response_model=ThreadResponse,
-    dependencies=[Depends(model_budget)],
+    dependencies=[Depends(supervisor_budget)],
 )
 async def decide(thread_id: str, req: DecisionRequest, graph: Graph, who: Supervisor):
     await _thread_for(graph, thread_id, who)
@@ -433,7 +490,7 @@ async def decide(thread_id: str, req: DecisionRequest, graph: Graph, who: Superv
     return result
 
 
-@app.post("/threads/{thread_id}/decisions/stream", dependencies=[Depends(model_budget)])
+@app.post("/threads/{thread_id}/decisions/stream", dependencies=[Depends(supervisor_budget)])
 async def decide_stream(thread_id: str, req: DecisionRequest, graph: Graph, who: Supervisor):
     await _thread_for(graph, thread_id, who)
     decisions = {k: v.model_dump(exclude_none=True) for k, v in req.decisions.items()}

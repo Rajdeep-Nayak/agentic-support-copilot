@@ -2,7 +2,7 @@
 
 Each case: the customer's question, the policy doc and an exact evidence phrase from it that a
 retrieved chunk must contain to count as a hit, and short facts a correct answer must state.
-Cases were written from data/policies by hand-authoring (Claude, reviewed against the docs);
+Cases were written from data/policies and reviewed against the docs;
 `python -m evals.check_datasets` verifies every evidence phrase exists in its doc.
 """
 

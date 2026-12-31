@@ -640,7 +640,9 @@ def main() -> int:
     if os.environ.get("ROUTER_BASE_URL"):
         needs_key.discard("triage")  # the router needs no API key
     keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
+    skipped: set[str] = set()
     if needs_key and not any(os.environ.get(k) for k in keys):
+        skipped = needs_key
         print(f"no model API key set ({', '.join(keys)}): skipping {sorted(needs_key)}")
         suites = [s for s in suites if s not in needs_key]
 
@@ -669,6 +671,8 @@ def main() -> int:
         else None,
     }
     failures = gate(run.summary) if args.gate else []
+    if args.gate:  # a gate that checked nothing must not pass
+        failures += [f"{s}: skipped, no model API key" for s in sorted(skipped)]
     (run.dir / "summary.json").write_text(json.dumps(run.summary, indent=2), "utf-8")
     md = report(run.summary, failures)
     (run.dir / "report.md").write_text(md, "utf-8")

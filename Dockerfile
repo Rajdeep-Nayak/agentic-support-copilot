@@ -5,8 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     PORT=7860
 WORKDIR /app
 
-COPY pyproject.toml ./
-RUN mkdir app mcp_server && pip install --no-cache-dir . && rm -rf app mcp_server build
+COPY pyproject.toml requirements.lock ./
+RUN mkdir app mcp_server && pip install --no-cache-dir -c requirements.lock . && rm -rf app mcp_server build
 COPY app ./app
 COPY mcp_server ./mcp_server
 COPY data ./data

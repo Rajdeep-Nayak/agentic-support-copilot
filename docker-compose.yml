@@ -18,8 +18,10 @@ services:
     environment:
       DATABASE_URL: postgresql://copilot:copilot@db:5432/copilot
       MCP_ALLOWED_HOSTS: "mcp:*"  # the api container calls it by service name
+      MCP_HOST: 0.0.0.0
+      # Not published to the host; the default only serves local development.
+      MCP_TOKEN: ${MCP_TOKEN:-local-compose-token}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-    ports: ["8001:8001"]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8001), 2)"]
       interval: 3s
@@ -34,6 +36,7 @@ services:
     environment:
       DATABASE_URL: postgresql://copilot:copilot@db:5432/copilot
       MCP_URL: http://mcp:8001/mcp
+      MCP_TOKEN: ${MCP_TOKEN:-local-compose-token}
       # Point at Jaeger when running the observability profile (see below).
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     ports: ["8000:8000"]
