@@ -70,13 +70,14 @@ def test_each_visitor_gets_a_private_sandbox(settings):
     orders = client.get("/me/orders", headers=a_c001).json()
     assert {o["order_id"] for o in orders} == {"NM1001", "NM1002", "NM1003"}
 
+    a_c003 = bearer(a["customers"][2]["token"])
     # Visitor A refunds in their sandbox; visitor B's copy of the same order is untouched.
     with db.connect() as conn:
-        store.issue_refund(conn, f"{a['sandbox']}:C001", "NM1001", 500, "test")
-    b_orders = client.get("/me/orders", headers=bearer(b["customers"][0]["token"])).json()
-    assert next(o for o in b_orders if o["order_id"] == "NM1001")["refunded_inr"] == 0
-    a_orders = client.get("/me/orders", headers=a_c001).json()
-    assert next(o for o in a_orders if o["order_id"] == "NM1001")["refunded_inr"] == 500
+        store.issue_refund(conn, f"{a['sandbox']}:C003", "NM3002", 500, "test")
+    b_orders = client.get("/me/orders", headers=bearer(b["customers"][2]["token"])).json()
+    assert next(o for o in b_orders if o["order_id"] == "NM3002")["refunded_inr"] == 0
+    a_orders = client.get("/me/orders", headers=a_c003).json()
+    assert next(o for o in a_orders if o["order_id"] == "NM3002")["refunded_inr"] == 500
 
 
 def test_rate_limit_returns_429_with_retry_after(monkeypatch, settings):

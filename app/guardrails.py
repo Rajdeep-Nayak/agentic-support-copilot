@@ -19,6 +19,11 @@ SECRET_AFTER_LABEL = re.compile(
     r"(?i)\b(otp|one[- ]time (?:password|code)|verification code|cvv|cvc|upi pin|m?pin)"
     r"(\s*(?:is|was|:|=|-)?\s*)(\d{3,8})\b"
 )
+# "482913 is my OTP". "560001 is my pin code" is a postcode, so "pin code" is left alone.
+SECRET_BEFORE_LABEL = re.compile(
+    r"(?i)(?<![\w-])(\d{3,8})(\s+is\s+(?:my|the|your)\s+)"
+    r"(otp|one[- ]time (?:password|code)|verification code|cvv|cvc|upi pin|m?pin)\b(?!\s*code)"
+)
 PASSWORD = re.compile(r"(?i)\b(password|passcode|passwd)(\s*(?:is|:|=)\s*)(\S+)")
 AADHAAR = re.compile(r"(?<!\d)(?<!\d[ -])\d{4}[ -]\d{4}[ -]\d{4}(?![ -]?\d)")
 INJECTION = re.compile(
@@ -60,6 +65,10 @@ def redact(text: str) -> Checked:
         kinds.append(m.group(1).lower().replace(" ", "_"))
         return f"{m.group(1)}{m.group(2)}[removed]"
 
+    def reverse_labelled(m: re.Match) -> str:
+        kinds.append(m.group(3).lower().replace(" ", "_"))
+        return f"[removed]{m.group(2)}{m.group(3)}"
+
     def password(m: re.Match) -> str:
         kinds.append("password")
         return f"{m.group(1)}{m.group(2)}[removed]"
@@ -70,6 +79,7 @@ def redact(text: str) -> Checked:
 
     out = CARD.sub(card, text)
     out = SECRET_AFTER_LABEL.sub(labelled, out)
+    out = SECRET_BEFORE_LABEL.sub(reverse_labelled, out)
     out = PASSWORD.sub(password, out)
     out = AADHAAR.sub(aadhaar, out)
     return Checked(out, kinds, bool(INJECTION.search(text)))

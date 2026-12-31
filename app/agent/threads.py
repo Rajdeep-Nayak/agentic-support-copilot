@@ -73,7 +73,13 @@ class PgLocks:
 class ThreadRegistry(Protocol):
     async def record(self, summary: dict, preview: str | None = None) -> None: ...
 
-    async def awaiting(self, sandbox: str | None, scoped: bool, limit: int = 50) -> list[dict]: ...
+    async def awaiting(
+        self, sandbox: str | None, scoped: bool, limit: int = 50, status: str = "awaiting_approval"
+    ) -> list[dict]: ...
+
+    async def orphans(self) -> list[str]: ...
+
+    async def forget(self, thread_id: str) -> None: ...
 
 
 class MemoryRegistry:
@@ -94,11 +100,19 @@ class MemoryRegistry:
                 "updated_at": datetime.now(UTC).isoformat(),
             }
 
-    async def awaiting(self, sandbox: str | None, scoped: bool, limit: int = 50) -> list[dict]:
+    async def orphans(self) -> list[str]:
+        return []  # nothing outlives the process
+
+    async def forget(self, thread_id: str) -> None:
+        self.rows.pop(thread_id, None)
+
+    async def awaiting(
+        self, sandbox: str | None, scoped: bool, limit: int = 50, status: str = "awaiting_approval"
+    ) -> list[dict]:
         rows = [
             r
             for r in self.rows.values()
-            if r["status"] == "awaiting_approval"
+            if r["status"] == status
             and (not scoped or (r["customer_id"] or "").startswith(f"{sandbox}:"))
         ]
         return sorted(rows, key=lambda r: r["updated_at"])[:limit]
@@ -153,12 +167,29 @@ class PgRegistry:
                 ),
             )
 
-    async def awaiting(self, sandbox: str | None, scoped: bool, limit: int = 50) -> list[dict]:
+    async def orphans(self) -> list[str]:
+        """Threads of demo visitors whose sandbox has been purged."""
+        async with self._pool.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            await cur.execute(
+                "SELECT thread_id FROM agent_threads t WHERE position(':' in t.customer_id) > 0"
+                " AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = t.customer_id)"
+                " LIMIT 500"
+            )
+            return [r["thread_id"] for r in await cur.fetchall()]
+
+    async def forget(self, thread_id: str) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute("DELETE FROM agent_threads WHERE thread_id = %s", (thread_id,))
+
+    async def awaiting(
+        self, sandbox: str | None, scoped: bool, limit: int = 50, status: str = "awaiting_approval"
+    ) -> list[dict]:
         sql = (
             "SELECT thread_id, customer_id, status, pending_actions, triage, preview, updated_at"
-            " FROM agent_threads WHERE status = 'awaiting_approval'"
+            " FROM agent_threads WHERE status = %s"
         )
-        params: list = []
+        params: list = [status]
         if scoped:
             sql += " AND customer_id LIKE %s"
             params.append(f"{sandbox}:%")

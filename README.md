@@ -2,7 +2,7 @@
 
 An agentic customer support copilot for **NovaMart**, a fictional Indian online store. It answers
 questions from policy documents with citations, acts on orders (refunds, cancellations) through
-MCP tools, and pauses every action that moves money until a human supervisor approves it. Evals
+MCP tools, and pauses every action that moves money until a human supervisor approves it. Retrieval evals
 gate every PR, and every turn is traced from the HTTP request down to the database.
 
 **Live demo:** _link goes here once the Space is up_ · [How to deploy your own](#deploy)
@@ -93,10 +93,12 @@ Design choices worth knowing:
 
 - **The approval policy lives with the tool.** Tools that change data carry MCP's `destructive_hint`; the agent pauses on any such call. Adding a new risky tool needs no agent change.
 - **The model never chooses whose account it acts on.** `customer_id` is stripped from the tool schemas the model sees and injected from the signed session on every call.
-- **Rules are enforced in the database layer**, not the prompt: refunds can't exceed what's left on an order, can't happen before delivery, and orders can't be read across customers. The tool returns the rule as readable text so the agent can explain it.
+- **Rules are enforced in the database layer**, not the prompt: refunds can't exceed what's left on an order, can't happen before delivery, after the return window, on replacement-only items or on unpaid COD orders, a replayed tool call pays once, and orders can't be read across customers. The tool returns the rule as readable text so the agent can explain it.
 - **Approval survives restarts.** The graph pauses with `interrupt()`; the conversation can resume hours later from another process because state lives in Postgres.
 - **Supervisors can approve with changes.** A refund can be approved for less than requested (only `amount_inr` and `reason` are editable, and a decline can't carry edits); the agent is told what changed and why.
 - **One turn per conversation at a time.** Two concurrent requests on one thread would both run from the same checkpoint and could request the same refund twice; a Postgres advisory lock refuses the second with a 409.
+- **Handoffs reach a person.** Handed-off conversations are listed at `GET /handoffs`; staff answer with `POST /threads/{id}/reply`, and the agent stays out until they close it.
+- **The tool server is not open.** With `MCP_TOKEN` set it requires that bearer token, and it refuses to listen beyond localhost without one.
 - **Secrets never reach the model.** Card numbers (Luhn-checked), OTPs, CVVs, passwords and Aadhaar numbers are redacted before the model, the checkpoint store or the logs see them, and scrubbed from replies. Prompt-injection attempts are flagged, not blocked: the defences that matter are structural.
 - **Each demo visitor gets a sandbox.** Orders are keyed by `(customer, order id)`, so every visitor has a private copy of the demo customers with the same order ids. Their supervisor token only reaches their own conversations. Sandboxes are deleted after 24 hours.
 - **A turn finishes even if the browser leaves.** The graph runs in its own task and streams events through a queue, so closing a tab mid-turn never leaves a half-run turn.
@@ -174,6 +176,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observab
 
 `LLM_PROVIDER=auto` uses Claude when `ANTHROPIC_API_KEY` is set. Without it, set `GROQ_API_KEY` (free from console.groq.com; `gpt-oss-120b` answers, `gpt-oss-20b` judges) or `GEMINI_API_KEY` (free from Google AI Studio, but only ~20 requests a day per model, fine for trying the app, too few for evals). Both go through the OpenAI-compatible API. OpenRouter or a local Ollama work the same way with `LLM_API_KEY`, `COMPAT_BASE_URL` and `COMPAT_MODEL`. A daily-quota 429 fails fast as `QuotaExhausted`, and the site shows a "quota used up" message instead of an error. `LLM_PROVIDER=offline` needs no key at all (UI work and load tests; not a model).
 
+Dependency versions are pinned in `requirements.lock`; regenerate it with `uv pip compile pyproject.toml --extra dev --universal -o requirements.lock`.
+
 CI runs the retrieval evals, unit and integration tests, and the end-to-end load test on every push (deterministic, no key). The Q&A and agent evals spend model quota, so they run weekly, from the Actions tab, or on a PR labelled `run-model-evals`.
 
 ## Run it locally
@@ -215,8 +219,8 @@ Postgres. `python -m app.serve` prepares the database (schema, policy chunks, de
 starts the MCP server on localhost and serves the API and UI on port 7860.
 
 1. **Postgres:** create a free project at [neon.tech](https://neon.tech) and copy the **direct**
-   connection string (not the `-pooler` one: the app holds session-level advisory locks and uses
-   prepared statements, which PgBouncer's transaction mode breaks). pgvector is enabled
+   connection string (prefer it to the `-pooler` one: the app uses prepared statements and holds a
+   transaction open for each running turn). pgvector is enabled
    automatically.
 2. **Model:** a free key from [console.groq.com](https://console.groq.com).
 3. **Space:** create a Docker Space at huggingface.co/new-space. In its settings add:

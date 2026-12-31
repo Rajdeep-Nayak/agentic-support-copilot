@@ -27,6 +27,29 @@ def _sections(markdown: str) -> list[tuple[str, str]]:
     return sections
 
 
+def _overlap_start(text: str, start: int, end: int) -> int:
+    """Move an overlap start off the middle of a word, or of a table row."""
+    line = text.rfind("\n", 0, start) + 1
+    if text.startswith("|", line):
+        following = text.find("\n", start, end)
+        return following + 1 if following >= 0 else end
+    if start and not text[start - 1].isspace():
+        while start < end and not text[start].isspace():
+            start += 1
+    return start
+
+
+def _table_header(text: str, start: int) -> str:
+    """The header rows of the table that position `start` falls inside, if any."""
+    lines = text[:start].split("\n")[:-1]
+    table: list[str] = []
+    while lines and lines[-1].startswith("|"):
+        table.insert(0, lines.pop())
+    if len(table) >= 2 and text.startswith("|", start):
+        return "\n".join(table[:2]) + "\n"
+    return ""
+
+
 def _window(text: str, size: int, overlap: int) -> list[str]:
     if len(text) <= size:
         return [text]
@@ -34,13 +57,17 @@ def _window(text: str, size: int, overlap: int) -> list[str]:
     while start < len(text):
         end = min(start + size, len(text))
         if end < len(text):  # prefer to break on a paragraph or sentence boundary
-            cut = max(text.rfind("\n\n", start, end), text.rfind(". ", start, end))
+            cut = max(
+                text.rfind("\n\n", start, end),
+                text.rfind(". ", start, end),
+                text.rfind("|\n", start, end),
+            )
             if cut > start + size // 2:
                 end = cut + 1
-        pieces.append(text[start:end].strip())
+        pieces.append((_table_header(text, start) + text[start:end]).strip())
         if end >= len(text):
             break
-        start = max(end - overlap, start + 1)
+        start = max(_overlap_start(text, max(end - overlap, start + 1), end), start + 1)
     return [p for p in pieces if p]
 
 

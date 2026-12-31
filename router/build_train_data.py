@@ -195,6 +195,7 @@ def example(rng: random.Random) -> dict:
     if rng.random() < 0.18 and sentiment != "positive":
         trigger = rng.choice(fits).format(**slots)
         text = f"{text} {trigger}" if rng.random() < 0.7 else f"{trigger} {text}"
+        summary = f"{summary} Also says: {trigger}"
         escalated = True
 
     return {"message": noisy(text, rng), **label(t, sentiment, escalated), "summary": summary}

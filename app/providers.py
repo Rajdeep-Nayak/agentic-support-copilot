@@ -5,8 +5,8 @@ tool_use, tool_result). Each provider takes that format in and returns an `Assis
 the same format, so the agent graph, triage, /ask and the eval judge never see provider details.
 
 - `anthropic`: Claude through the official SDK. The default whenever ANTHROPIC_API_KEY is set.
-- `openai_compat`: any OpenAI-compatible Chat Completions API. Gemini's free tier is the
-  preset; Groq, OpenRouter and a local Ollama work the same way with LLM_BASE_URL and LLM_MODEL.
+- `openai_compat`: any OpenAI-compatible Chat Completions API. Groq's and Gemini's free tiers
+  have presets; OpenRouter and a local Ollama work with COMPAT_BASE_URL and COMPAT_MODEL.
 """
 
 import asyncio
